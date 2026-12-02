@@ -16,6 +16,8 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { useToast } from "@/hooks/use-toast";
 import { canApprove, canApproveSgdLocal, canReject, canSync, hasCurrentTransferDetail, isSgdLocal, sameSnapshot } from "./niumTransferApproval";
 
+import AdminDynamicMonitoring from "./AdminDynamicMonitoring";
+
 type TransferAction = "approve" | "reject";
 
 const transferProviderLabel = (provider: AdminTransfer["provider"]) => provider
@@ -97,7 +99,7 @@ type TransferListResponse = {
   };
 };
 
-const AdminTransactions = () => {
+const LegacyTransactions = () => {
   const { token, user } = useAuth();
   const queryClient = useQueryClient();
   const { toast } = useToast();
@@ -669,4 +671,16 @@ const TransferActions = ({
   </div>
 );
 
-export default AdminTransactions;
+function TransactionNavigation() {
+  const [view, setView] = useState<"legacy" | "dynamic">("legacy");
+  return <><nav aria-label="Transaction workflows" className="flex flex-wrap gap-3 px-4 pt-5 sm:px-6 lg:px-10">
+    <Button variant={view === "legacy" ? "default" : "outline"} aria-pressed={view === "legacy"} onClick={() => setView("legacy")}>Legacy transfers</Button>
+    <Button variant={view === "dynamic" ? "default" : "outline"} aria-pressed={view === "dynamic"} onClick={() => setView("dynamic")}>Dynamic monitoring</Button>
+  </nav>{view === "legacy" ? <LegacyTransactions /> : <AdminDynamicMonitoring />}</>;
+}
+
+export default function AdminTransactions() {
+  const { token, user } = useAuth();
+  return <TransactionNavigation key={`${user?.id ?? ""}:${token ?? ""}`} />;
+}
+
