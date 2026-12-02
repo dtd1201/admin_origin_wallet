@@ -424,6 +424,7 @@ export interface AdminKycProfile {
   user_id: number;
   user?: AdminUser | null;
   status: string;
+  provider_status?: string | null;
   applicant_type: "individual" | "business" | string;
   legal_name: string;
   date_of_birth?: string | null;
@@ -460,6 +461,24 @@ export interface AdminKycReviewResponse {
   user?: AdminUser;
   kyc_profile: AdminKycProfile;
   kyc_submission?: AdminKycProfile;
+  applicant_kyc?: AdminApplicantKycStatus;
+}
+
+export interface AdminApplicantKycStatus {
+  approved_method: "biometric_kyc" | "manual_kyc" | null;
+  provider_mode: "biometric_kyc" | "manual_kyc" | null;
+  current_status: string | null;
+  workflow_state: string | null;
+  condition: string | null;
+  biometric_url: string | null;
+}
+
+export interface AdminApplicantManualKycSubmitResponse {
+  message: string;
+  state: string;
+  condition: string | null;
+  biometric_url: null;
+  applicant_kyc: AdminApplicantKycStatus;
 }
 
 export interface AdminManualSubmitKycResponse {
@@ -588,6 +607,8 @@ export interface AdminKycDetailResponse {
   kyc_profile: AdminKycProfile | null;
   kyc_submission: AdminKycProfile | null;
   biometric_kyc?: AdminBiometricKycAction | null;
+  applicant_kyc?: AdminApplicantKycStatus;
+  permissions?: { submit_manual_kyc: boolean };
 }
 
 export interface AdminBiometricKycAction {

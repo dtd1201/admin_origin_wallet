@@ -492,7 +492,8 @@ it("only exposes backend-authorized sync and shows safe verification results", a
     action: "sync",
     token: "admin-token",
   }));
-  expect(screen.queryByText(/biometric/i)).not.toBeInTheDocument();
+  expect(screen.queryByRole("link", { name: "Continue KYC" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "Open Biometric KYC" })).not.toBeInTheDocument();
 });
 
 it("closes only a backend-authorized deterministic failure with exact attempt evidence", async () => {
@@ -973,6 +974,164 @@ it("states clearly when Nium returns no biometric URL", async () => {
 
   expect(await screen.findByText("Nium did not return a biometric KYC URL.")).toBeInTheDocument();
   expect(screen.queryByRole("link", { name: "Open KYC" })).not.toBeInTheDocument();
+});
+
+const hkManualProfile: AdminKycProfile = {
+  ...detailProfile, status: "verified", country_code: "HK",
+  metadata: { nium_region: "HK", nium_kyc_type: "full" },
+};
+const manualApplicantStatus = {
+  approved_method: "manual_kyc" as const, provider_mode: "manual_kyc" as const,
+  current_status: "kyc_required", workflow_state: "awaiting_admin_submit", condition: null, biometric_url: null,
+};
+const manualDetail = (workflowState = "awaiting_admin_submit", canSubmit = true) => ({
+  user: profile.user, kyc_profile: hkManualProfile, kyc_submission: hkManualProfile,
+  applicant_kyc: { ...manualApplicantStatus, workflow_state: workflowState },
+  permissions: { submit_manual_kyc: canSubmit }, biometric_kyc: null,
+});
+
+it("shows a separate Manual action without initiating on page load and refreshes status after explicit submission", async () => {
+  apiMocks.getAdminKycProfile.mockResolvedValueOnce({ ...manualDetail(), biometric_kyc: {
+    status: "initiated", mode: "biometric_kyc", url: "https://verify.example.test/stale-biometric-url", reference_id: "stale-session",
+  } }).mockResolvedValue(manualDetail("accepted"));
+  apiMocks.requestApi.mockImplementation(async (path: string) => path.endsWith("/submit-manual-kyc") ? {
+    message: "Manual KYC submitted and awaiting Nium compliance review. Submission acceptance is not KYC approval.",
+    state: "accepted", condition: null,
+    biometric_url: "https://verify.example.test/must-not-display-manual-url",
+    applicant_kyc: { ...manualApplicantStatus, workflow_state: "accepted" },
+  } : pageResponse);
+  renderPage();
+  fireEvent.click(await screen.findByRole("button", { name: "Review" }));
+  expect(await screen.findByRole("button", { name: "Submit KYC" })).toBeEnabled();
+  const manualButton = screen.getByRole("button", { name: "Submit Manual KYC" });
+  expect(manualButton).toBeEnabled();
+  expect(screen.queryByRole("link", { name: "Continue KYC" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("link", { name: "Open Biometric KYC" })).not.toBeInTheDocument();
+  expect(apiMocks.requestApi.mock.calls.filter(([path]) => path.endsWith("/submit-manual-kyc"))).toHaveLength(0);
+  fireEvent.click(manualButton);
+  expect(screen.getByText("Submit Manual KYC to Nium?")).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Confirm Submit Manual KYC" }));
+  await waitFor(() => expect(apiMocks.requestApi).toHaveBeenCalledWith(
+    "/admin/users/20/kyc-profile/submit-manual-kyc", { method: "POST", token: "admin-token" },
+  ));
+  expect(await screen.findByText("Manual KYC submitted and awaiting Nium compliance review. Submission acceptance is not KYC approval.")).toBeInTheDocument();
+  expect(screen.queryByRole("link", { name: "Continue KYC" })).not.toBeInTheDocument();
+  expect(screen.queryByText("https://verify.example.test/must-not-display-manual-url")).not.toBeInTheDocument();
+  await waitFor(() => expect(apiMocks.getAdminKycProfile).toHaveBeenCalledTimes(2));
+  await waitFor(() => expect(apiMocks.getAdminKycProviderSubmissions).toHaveBeenCalledTimes(2));
+  expect(screen.getByRole("button", { name: "Submit Manual KYC" })).toBeDisabled();
+});
+
+it("prevents repeated Manual clicks and disables both submission actions while pending", async () => {
+  let resolveManual!: (value: unknown) => void;
+  const pending = new Promise((resolve) => { resolveManual = resolve; });
+  apiMocks.getAdminKycProfile.mockResolvedValue(manualDetail());
+  apiMocks.requestApi.mockImplementation((path: string) => path.endsWith("/submit-manual-kyc") ? pending : Promise.resolve(pageResponse));
+  renderPage();
+  fireEvent.click(await screen.findByRole("button", { name: "Review" }));
+  const biometricButton = await screen.findByRole("button", { name: "Submit KYC" });
+  fireEvent.click(await screen.findByRole("button", { name: "Submit Manual KYC" }));
+  const confirm = screen.getByRole("button", { name: "Confirm Submit Manual KYC" });
+  fireEvent.click(confirm);
+  fireEvent.click(confirm);
+  await waitFor(() => expect(confirm).toBeDisabled());
+  expect(biometricButton).toBeDisabled();
+  expect(apiMocks.requestApi.mock.calls.filter(([path]) => path.endsWith("/submit-manual-kyc"))).toHaveLength(1);
+  resolveManual({ message: "Manual KYC is pending while approved documents become available.", state: "waiting_documents",
+    condition: "documents_processing", biometric_url: null, applicant_kyc: manualApplicantStatus });
+  expect(await screen.findByText("Manual KYC is pending while approved documents become available.")).toBeInTheDocument();
+});
+
+it.each(["unknown", "rejected", "response_review", "submitting", "accepted"])("disables Manual replay for an existing %s submission", async (state) => {
+  apiMocks.getAdminKycProfile.mockResolvedValue(manualDetail(state));
+  renderPage();
+  fireEvent.click(await screen.findByRole("button", { name: "Review" }));
+  expect(await screen.findByRole("button", { name: "Submit Manual KYC" })).toBeDisabled();
+  expect(apiMocks.requestApi.mock.calls.filter(([path]) => path.endsWith("/submit-manual-kyc"))).toHaveLength(0);
+});
+
+it("requires Admin permission and an internally approved Manual decision for the new action", async () => {
+  apiMocks.getAdminKycProfile.mockResolvedValue(manualDetail("awaiting_admin_submit", false));
+  renderPage();
+  fireEvent.click(await screen.findByRole("button", { name: "Review" }));
+  expect(await screen.findByRole("button", { name: "Submit Manual KYC" })).toBeDisabled();
+  expect(screen.getByRole("button", { name: "Submit KYC" })).toBeEnabled();
+});
+
+it("keeps the Manual button disabled for an unapproved profile", async () => {
+  apiMocks.getAdminKycProfile.mockResolvedValue({ ...manualDetail(), kyc_profile: { ...hkManualProfile, status: "submitted" } });
+  renderPage();
+  fireEvent.click(await screen.findByRole("button", { name: "Review" }));
+  expect(await screen.findByRole("button", { name: "Submit Manual KYC" })).toBeDisabled();
+});
+
+it("preserves the Biometric decision and explains why it cannot be switched through Manual submit", async () => {
+  apiMocks.getAdminKycProfile.mockResolvedValue({ ...manualDetail(), applicant_kyc: {
+    ...manualApplicantStatus, approved_method: "biometric_kyc", provider_mode: "biometric_kyc",
+  } });
+  renderPage();
+  fireEvent.click(await screen.findByRole("button", { name: "Review" }));
+  expect(await screen.findByRole("button", { name: "Submit Manual KYC" })).toBeDisabled();
+  expect(screen.getByRole("button", { name: "Submit KYC" })).toBeEnabled();
+  expect(screen.getByText(/Existing Biometric decisions or sessions cannot be switched here/)).toBeInTheDocument();
+});
+
+it("shows the sanitized provider eligibility blocker and refreshes status after a blocked Manual action", async () => {
+  apiMocks.getAdminKycProfile.mockResolvedValueOnce(manualDetail()).mockResolvedValue({ ...manualDetail(),
+    applicant_kyc: { ...manualApplicantStatus, provider_mode: "biometric_kyc", workflow_state: "waiting_provider_eligibility",
+      condition: "provider_manual_initial_mode_unverified" },
+  });
+  apiMocks.requestApi.mockImplementation(async (path: string) => {
+    if (path.endsWith("/submit-manual-kyc")) throw new Error("Nium must confirm an eligible Manual Applicant before submission.");
+    return pageResponse;
+  });
+  renderPage();
+  fireEvent.click(await screen.findByRole("button", { name: "Review" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Submit Manual KYC" }));
+  fireEvent.click(screen.getByRole("button", { name: "Confirm Submit Manual KYC" }));
+  expect(await screen.findByText("Nium must confirm an eligible Manual Applicant before submission.", { selector: '[role="dialog"] div' })).toBeVisible();
+  await waitFor(() => expect(apiMocks.getAdminKycProfile).toHaveBeenCalledTimes(2));
+  expect(await screen.findByText(/Initial Manual-mode eligibility requires provider confirmation; no Biometric fallback/)).toBeInTheDocument();
+  expect(screen.queryByRole("link", { name: "Continue KYC" })).not.toBeInTheDocument();
+});
+
+it("selects Manual during the one existing approval and leaves submission as a separate action", async () => {
+  const pendingProfile = { ...hkManualProfile, status: "submitted", documents: [
+    ...(hkManualProfile.documents ?? []), { id: 99, type: "business_registration", status: "submitted", file_url: "/document" },
+  ] };
+  apiMocks.getAdminKycProfile.mockResolvedValue({ user: profile.user, kyc_profile: pendingProfile, applicant_kyc: null,
+    permissions: { submit_manual_kyc: true } });
+  apiMocks.requestApi.mockImplementation(async (path: string) => path.endsWith("/approve") ? {
+    kyc_profile: hkManualProfile, applicant_kyc: manualApplicantStatus,
+  } : pageResponse);
+  renderPage();
+  fireEvent.click(await screen.findByRole("button", { name: "Review" }));
+  fireEvent.click(await screen.findByRole("combobox", { name: "Applicant KYC method for approval" }));
+  fireEvent.click(await screen.findByRole("option", { name: "Manual KYC" }));
+  fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+  await waitFor(() => expect(apiMocks.requestApi).toHaveBeenCalledWith("/admin/users/20/kyc-profile/approve", {
+    method: "POST", token: "admin-token", body: { review_note: null, applicant_kyc_method: "manual_kyc" },
+  }));
+  expect(await screen.findByText("Approved for Manual KYC. Use Submit Manual KYC to initiate the submission when eligible.", { selector: '[role="dialog"] [role="status"]' })).toBeVisible();
+  expect(apiMocks.requestApi.mock.calls.filter(([path]) => path.endsWith("/submit-manual-kyc"))).toHaveLength(0);
+});
+
+it("keeps Biometric as the default HK approval choice", async () => {
+  const pendingProfile = { ...hkManualProfile, status: "submitted", documents: [
+    ...(hkManualProfile.documents ?? []), { id: 99, type: "business_registration", status: "submitted", file_url: "/document" },
+  ] };
+  apiMocks.getAdminKycProfile.mockResolvedValue({ user: profile.user, kyc_profile: pendingProfile, applicant_kyc: null });
+  apiMocks.requestApi.mockImplementation(async (path: string) => path.endsWith("/approve") ? {
+    kyc_profile: hkManualProfile, applicant_kyc: { ...manualApplicantStatus, approved_method: "biometric_kyc" },
+  } : pageResponse);
+  renderPage();
+  fireEvent.click(await screen.findByRole("button", { name: "Review" }));
+  expect(await screen.findByRole("combobox", { name: "Applicant KYC method for approval" })).toHaveTextContent("Biometric KYC");
+  fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+  await waitFor(() => expect(apiMocks.requestApi).toHaveBeenCalledWith("/admin/users/20/kyc-profile/approve", {
+    method: "POST", token: "admin-token", body: { review_note: null, applicant_kyc_method: "biometric_kyc" },
+  }));
+  expect(apiMocks.requestApi.mock.calls.filter(([path]) => path.endsWith("/submit-manual-kyc"))).toHaveLength(0);
 });
 
 it("submits approval once with only the review note and refreshes Nium state", async () => {

@@ -32,6 +32,7 @@ import type {
   AdminKycDocument,
   AdminKycProfile,
   AdminManualSubmitKycResponse,
+  AdminApplicantManualKycSubmitResponse,
   AdminKycRelatedPerson,
   AdminKycRequirement,
   AdminKycReviewResponse,
@@ -78,6 +79,17 @@ const displayKycStatus = (status?: string | null) => {
 const readableStatus = (status?: string | null) => status
   ? status.replace(/_/g, " ").replace(/\b\w/g, (letter) => letter.toUpperCase())
   : "-";
+
+const manualKycConditionMessage = (condition?: string | null) => ({
+  provider_manual_initial_mode_unverified: "Nium must confirm an eligible Manual Applicant. Initial Manual-mode eligibility requires provider confirmation; no Biometric fallback will occur.",
+  proof_of_address_contract_unverified: "Approved Applicant Proof of Address evidence is missing. The provider contract for omitting it remains unverified.",
+  manual_document_prerequisite_missing: "Review approved Applicant passport/address documents and their Nium upload evidence.",
+  documents_processing: "Approved documents are processing. An explicitly initiated operation will continue when they are available.",
+  reservation_requires_review: "An existing Manual submission reservation requires review. No provider request will be replayed.",
+  onboarding_unconfirmed: "Customer onboarding is unconfirmed. Review its reconciliation state before continuing.",
+  admission_review_required: "Current eligibility or submission evidence requires review.",
+  invalid_approval: "The saved method decision requires review before submission.",
+}[condition ?? ""] ?? "");
 
 const correctionStatusLabel = (status: string) => ({
   submitted: "Pending review",
@@ -331,6 +343,9 @@ const AdminKycReviews = () => {
   const [amlActionError, setAmlActionError] = useState("");
   const [submitKycDialogOpen, setSubmitKycDialogOpen] = useState(false);
   const [submitKycResult, setSubmitKycResult] = useState<AdminManualSubmitKycResponse | null>(null);
+  const [manualKycDialogOpen, setManualKycDialogOpen] = useState(false);
+  const [manualKycResult, setManualKycResult] = useState<AdminApplicantManualKycSubmitResponse | null>(null);
+  const [approvalKycMethod, setApprovalKycMethod] = useState<"biometric_kyc" | "manual_kyc">("biometric_kyc");
   const [correctionChangesOpen, setCorrectionChangesOpen] = useState(false);
   const [correctionChangesReason, setCorrectionChangesReason] = useState("");
   const [failureResolutionOpen, setFailureResolutionOpen] = useState(false);
@@ -428,6 +443,11 @@ const AdminKycReviews = () => {
     if (profileDetailQuery.data) setSelectedProfile(profileDetailQuery.data.kyc_profile);
   }, [profileDetailQuery.data]);
 
+  const applicantKyc = profileDetailQuery.data?.applicant_kyc;
+  useEffect(() => {
+    setApprovalKycMethod(applicantKyc?.approved_method ?? "biometric_kyc");
+  }, [selectedUserId, applicantKyc?.approved_method]);
+
   useEffect(() => {
     setApprovalReviewNote("");
     setRejectionReviewNote("");
@@ -444,6 +464,8 @@ const AdminKycReviews = () => {
     setAmlActionError("");
     setSubmitKycDialogOpen(false);
     setSubmitKycResult(null);
+    setManualKycDialogOpen(false);
+    setManualKycResult(null);
     setCorrectionChangesOpen(false);
     setCorrectionChangesReason("");
     setFailureResolutionOpen(false);
@@ -652,7 +674,11 @@ const AdminKycReviews = () => {
       requestApi<AdminKycReviewResponse>(`/admin/users/${profile.user_id}/kyc-profile/approve`, {
         method: "POST",
         token,
-        body: { review_note: approvalReviewNote.trim() || null },
+        body: { review_note: approvalReviewNote.trim() || null,
+          ...(profile.applicant_type === "business" && String(profile.metadata?.nium_region).toUpperCase() === "HK"
+            && String(profile.metadata?.nium_kyc_type).toLowerCase() === "full"
+            ? { applicant_kyc_method: approvalKycMethod } : {}),
+        },
       }),
     onSuccess: async (response) => {
       await Promise.all([
@@ -665,7 +691,9 @@ const AdminKycReviews = () => {
       setReviewMessage(
         response.aml_bypass_reason === "staging_aml_provider_unavailable_bypass"
           ? "AML provider unavailable. Staging bypass applied."
-          : "",
+          : response.applicant_kyc?.approved_method === "manual_kyc"
+            ? "Approved for Manual KYC. Use Submit Manual KYC to initiate the submission when eligible."
+            : "",
       );
     },
     onError: (error) => {
@@ -710,6 +738,47 @@ const AdminKycReviews = () => {
       });
     } catch {
       // React Query's onError handler owns the safe user-facing diagnostic.
+    } finally {
+      submitKycInFlightRef.current = false;
+    }
+  };
+
+  const refreshManualKycStatus = async () => {
+    await Promise.all([
+      invalidateKycProfiles(), invalidateSelectedKycProfile(),
+      queryClient.invalidateQueries({ queryKey: ["admin", "kyc-provider-submissions", selectedUserId] }),
+    ]);
+  };
+
+  const manualKycMutation = useMutation({
+    mutationFn: (profile: AdminKycProfile) => requestApi<AdminApplicantManualKycSubmitResponse>(
+      `/admin/users/${profile.user_id}/kyc-profile/submit-manual-kyc`, { method: "POST", token },
+    ),
+    onSuccess: async (response) => {
+      setManualKycResult(response);
+      setSubmitKycResult(null);
+      setManualKycDialogOpen(false);
+      setReviewError("");
+      setReviewMessage("");
+      await refreshManualKycStatus();
+    },
+    onError: async (error) => {
+      setManualKycResult(null);
+      setSubmitKycResult(null);
+      setManualKycDialogOpen(false);
+      setReviewMessage("");
+      setReviewError(error instanceof Error ? error.message : "Unable to confirm Manual KYC. Refresh status before trying again.");
+      await refreshManualKycStatus();
+    },
+  });
+
+  const submitSelectedManualKyc = async (profile: AdminKycProfile) => {
+    if (submitKycInFlightRef.current) return;
+    submitKycInFlightRef.current = true;
+    try {
+      await manualKycMutation.mutateAsync(profile);
+    } catch {
+      // The existing API client and mutation handler own the safe diagnostic.
     } finally {
       submitKycInFlightRef.current = false;
     }
@@ -880,12 +949,22 @@ const AdminKycReviews = () => {
   const selectedAmlApprovalBlocked =
     selectedAmlMissing || (!selectedAmlProviderUnavailableBypass && selectedBlockingAmlCount > 0);
   const isReviewing =
+    manualKycMutation.isPending ||
     approveMutation.isPending ||
     rejectMutation.isPending ||
     amlMutation.isPending ||
     amlClearMutation.isPending ||
     amlConfirmMutation.isPending ||
     requestUpdateMutation.isPending;
+
+  const isHkCorporateFull = selectedProfile?.applicant_type === "business"
+    && String(selectedProfile.metadata?.nium_region).toUpperCase() === "HK"
+    && String(selectedProfile.metadata?.nium_kyc_type).toLowerCase() === "full";
+  const manualKycTerminal = ["accepted", "submitting", "unknown", "rejected", "response_review"].includes(applicantKyc?.workflow_state ?? "");
+  const canSubmitManualKyc = !!token && profileDetailQuery.data?.permissions?.submit_manual_kyc === true
+    && isHkCorporateFull && ["approved", "verified"].includes(selectedProfile?.status ?? "")
+    && applicantKyc?.approved_method === "manual_kyc" && !manualKycTerminal
+    && applicantKyc?.condition !== "reservation_requires_review" && applicantKyc?.condition !== "invalid_approval";
 
   const openAmlAction = (screening: AdminAmlScreening, action: "confirm" | "clear") => {
     setSelectedAmlScreening(screening);
@@ -1116,7 +1195,7 @@ const AdminKycReviews = () => {
                   KYC/KYB review
                 </DialogTitle>
                 <DialogDescription>
-                  Approval validates KYC and active AML results, then submits the customer directly to Nium.
+                  Approval validates KYC and active AML results. Biometric onboarding keeps its existing behavior; Manual KYC requires the separate Submit Manual KYC action.
                 </DialogDescription>
               </DialogHeader>
               <div>
@@ -1152,7 +1231,7 @@ const AdminKycReviews = () => {
                           <DetailItem label="KYC mode" value={submitKycResult.kyc_mode || "-"} />
                           <DetailItem label="Nium reference ID" value={submitKycResult.reference_id || "-"} />
                         </div>
-                        {submitKycResult.biometric_url ? (
+                        {submitKycResult.biometric_url && submitKycResult.kyc_mode === "biometric_kyc" && applicantKyc?.approved_method !== "manual_kyc" ? (
                           <div className="mt-4 flex flex-wrap items-center gap-3">
                             <Button type="button" size="sm" asChild className="bg-cyan-700 text-white hover:bg-cyan-800">
                               <a href={submitKycResult.biometric_url} target="_blank" rel="noreferrer noopener">
@@ -1162,7 +1241,36 @@ const AdminKycReviews = () => {
                             </Button>
                           </div>
                         ) : (
-                          <div className="mt-4 font-medium">Nium did not return a biometric KYC URL.</div>
+                          <div className="mt-4 font-medium">{submitKycResult.kyc_mode === "manual_kyc" || applicantKyc?.approved_method === "manual_kyc"
+                            ? "Manual KYC proceeds through compliance review; no Biometric verification link is required."
+                            : "Nium did not return a biometric KYC URL."}</div>
+                        )}
+                      </div>
+                    )}
+
+                    {manualKycResult && (
+                      <div role="status" className="rounded-2xl border border-cyan-200 bg-cyan-50 p-4 text-sm text-cyan-950">
+                        <div className="font-semibold">Manual KYC submission</div>
+                        <p className="mt-2">{manualKycResult.message}</p>
+                        <DetailItem label="Submission state" value={readableStatus(manualKycResult.state)} />
+                      </div>
+                    )}
+
+                    {isHkCorporateFull && (
+                      <div className="rounded-2xl border border-slate-200 p-4 text-sm">
+                        <div className="grid gap-2 sm:grid-cols-3">
+                          <DetailItem label="Approved Applicant method" value={readableStatus(applicantKyc?.approved_method)} />
+                          <DetailItem label="Provider Applicant mode" value={readableStatus(applicantKyc?.provider_mode)} />
+                          <DetailItem label="Current Applicant status" value={readableStatus(applicantKyc?.current_status)} />
+                          <DetailItem label="Manual workflow" value={readableStatus(applicantKyc?.workflow_state)} />
+                        </div>
+                        {manualKycConditionMessage(applicantKyc?.condition) && <p className="mt-3">{manualKycConditionMessage(applicantKyc?.condition)}</p>}
+                        {applicantKyc?.approved_method !== "manual_kyc" && (
+                          <p className="mt-3">Select Manual KYC during the existing approval before onboarding starts to use Submit Manual KYC. Existing Biometric decisions or sessions cannot be switched here.</p>
+                        )}
+                        {applicantKyc?.workflow_state === "awaiting_admin_submit" && <p className="mt-3">Approval is complete. Submit Manual KYC explicitly starts the operation and checks provider eligibility.</p>}
+                        {["unknown", "submitting", "response_review", "rejected"].includes(applicantKyc?.workflow_state ?? "") && (
+                          <p className="mt-3">Review the existing submission before taking further action. No new provider request will be replayed.</p>
                         )}
                       </div>
                     )}
@@ -1247,7 +1355,12 @@ const AdminKycReviews = () => {
                                       </div>
                                     ) : null}
                                   </div>
-                                  {document.file_url ? <Button type="button" variant="link" className="h-auto p-0 text-cyan-700 underline" onClick={() => void openDocument(document)}>Review document</Button> : null}
+                                  {document.file_url ? <Button type="button" variant="link" className="h-auto p-0 text-cyan-700 underline" onClick={() => {
+                                    const fileUrl = document.file_url;
+                                    if (fileUrl) {
+                                      void openDocument({ file_url: fileUrl, mime_type: document.mime_type });
+                                    }
+                                  }}>Review document</Button> : null}
                                 </div>
                               ))}
                             </div>
@@ -1779,7 +1892,7 @@ const AdminKycReviews = () => {
                     </Section>
 
                     <Section title="Nium submission">
-                      {profileDetailQuery.data?.biometric_kyc ? (
+                      {profileDetailQuery.data?.biometric_kyc && applicantKyc?.approved_method !== "manual_kyc" ? (
                         <div className="mb-4 rounded-2xl border border-cyan-200 bg-gradient-to-br from-cyan-50 to-emerald-50 p-4 text-sm text-slate-900">
                           <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
                             <div>
@@ -1866,6 +1979,22 @@ const AdminKycReviews = () => {
                       />
                     </div>
 
+                    {isHkCorporateFull && (
+                      <div className="space-y-2">
+                        <Label htmlFor="applicant-kyc-method">Applicant KYC method for approval</Label>
+                        <Select value={approvalKycMethod}
+                          onValueChange={(value: "biometric_kyc" | "manual_kyc") => setApprovalKycMethod(value)}
+                          disabled={isReviewing || submitKycMutation.isPending || !!applicantKyc?.approved_method || ["approved", "verified"].includes(selectedProfile.status)}>
+                          <SelectTrigger id="applicant-kyc-method" className="rounded-2xl"><SelectValue /></SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value="biometric_kyc">Biometric KYC</SelectItem>
+                            <SelectItem value="manual_kyc">Manual KYC</SelectItem>
+                          </SelectContent>
+                        </Select>
+                        <p className="text-sm text-slate-500">Manual approval waits for Submit Manual KYC. Method changes after onboarding starts require review.</p>
+                      </div>
+                    )}
+
                     <div className="flex flex-col gap-2 sm:flex-row">
                       <Button
                         type="button"
@@ -1895,6 +2024,16 @@ const AdminKycReviews = () => {
                       >
                         {submitKycMutation.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : <ShieldCheck className="h-4 w-4" />}
                         Submit KYC
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        className="rounded-2xl border-cyan-300 text-cyan-800 hover:bg-cyan-50"
+                        disabled={!canSubmitManualKyc || isReviewing || submitKycMutation.isPending}
+                        onClick={() => setManualKycDialogOpen(true)}
+                      >
+                        {manualKycMutation.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : <ShieldCheck className="h-4 w-4" />}
+                        Submit Manual KYC
                       </Button>
                       <Button
                         type="button"
@@ -1998,6 +2137,26 @@ const AdminKycReviews = () => {
             >
               {submitKycMutation.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : null}
               Confirm Submit KYC
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={manualKycDialogOpen} onOpenChange={setManualKycDialogOpen}>
+        <DialogContent className="rounded-3xl">
+          <DialogHeader>
+            <DialogTitle>Submit Manual KYC to Nium?</DialogTitle>
+            <DialogDescription>
+              Start the independent Manual Applicant operation using the existing approval and documents. Nium eligibility and verified available files are required. This does not switch an active Biometric session or approve KYC at Nium.
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button type="button" variant="outline" disabled={manualKycMutation.isPending} onClick={() => setManualKycDialogOpen(false)}>Cancel</Button>
+            <Button type="button" className="bg-cyan-700 text-white hover:bg-cyan-800"
+              disabled={!selectedProfile || !canSubmitManualKyc || isReviewing || submitKycMutation.isPending}
+              onClick={() => selectedProfile && void submitSelectedManualKyc(selectedProfile)}>
+              {manualKycMutation.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : null}
+              Confirm Submit Manual KYC
             </Button>
           </DialogFooter>
         </DialogContent>
