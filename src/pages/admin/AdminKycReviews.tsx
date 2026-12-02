@@ -81,7 +81,7 @@ const readableStatus = (status?: string | null) => status
   : "-";
 
 const manualKycConditionMessage = (condition?: string | null) => ({
-  provider_manual_initial_mode_unverified: "Nium must confirm an eligible Manual Applicant. Initial Manual-mode eligibility requires provider confirmation; no Biometric fallback will occur.",
+  provider_applicant_eligibility_unverified: "Nium must confirm Applicant identity and an eligible KYC status before Manual submission.",
   proof_of_address_contract_unverified: "Approved Applicant Proof of Address evidence is missing. The provider contract for omitting it remains unverified.",
   manual_document_prerequisite_missing: "Review approved Applicant passport/address documents and their Nium upload evidence.",
   documents_processing: "Approved documents are processing. An explicitly initiated operation will continue when they are available.",
@@ -963,7 +963,7 @@ const AdminKycReviews = () => {
   const manualKycTerminal = ["accepted", "submitting", "unknown", "rejected", "response_review"].includes(applicantKyc?.workflow_state ?? "");
   const canSubmitManualKyc = !!token && profileDetailQuery.data?.permissions?.submit_manual_kyc === true
     && isHkCorporateFull && ["approved", "verified"].includes(selectedProfile?.status ?? "")
-    && applicantKyc?.approved_method === "manual_kyc" && !manualKycTerminal
+    && !manualKycTerminal
     && applicantKyc?.condition !== "reservation_requires_review" && applicantKyc?.condition !== "invalid_approval";
 
   const openAmlAction = (screening: AdminAmlScreening, action: "confirm" | "clear") => {
@@ -1231,7 +1231,7 @@ const AdminKycReviews = () => {
                           <DetailItem label="KYC mode" value={submitKycResult.kyc_mode || "-"} />
                           <DetailItem label="Nium reference ID" value={submitKycResult.reference_id || "-"} />
                         </div>
-                        {submitKycResult.biometric_url && submitKycResult.kyc_mode === "biometric_kyc" && applicantKyc?.approved_method !== "manual_kyc" ? (
+                        {submitKycResult.biometric_url && submitKycResult.kyc_mode === "biometric_kyc" && applicantKyc?.approved_method !== "manual_kyc" && applicantKyc?.biometric_url !== null ? (
                           <div className="mt-4 flex flex-wrap items-center gap-3">
                             <Button type="button" size="sm" asChild className="bg-cyan-700 text-white hover:bg-cyan-800">
                               <a href={submitKycResult.biometric_url} target="_blank" rel="noreferrer noopener">
@@ -1266,7 +1266,7 @@ const AdminKycReviews = () => {
                         </div>
                         {manualKycConditionMessage(applicantKyc?.condition) && <p className="mt-3">{manualKycConditionMessage(applicantKyc?.condition)}</p>}
                         {applicantKyc?.approved_method !== "manual_kyc" && (
-                          <p className="mt-3">Select Manual KYC during the existing approval before onboarding starts to use Submit Manual KYC. Existing Biometric decisions or sessions cannot be switched here.</p>
+                          <p className="mt-3">Submit Manual KYC explicitly starts a separate Manual operation using the existing internal approval. Previous Biometric approval or submissions do not prevent this action; current eligibility and unresolved submissions are checked by the backend.</p>
                         )}
                         {applicantKyc?.workflow_state === "awaiting_admin_submit" && <p className="mt-3">Approval is complete. Submit Manual KYC explicitly starts the operation and checks provider eligibility.</p>}
                         {["unknown", "submitting", "response_review", "rejected"].includes(applicantKyc?.workflow_state ?? "") && (
@@ -1892,7 +1892,7 @@ const AdminKycReviews = () => {
                     </Section>
 
                     <Section title="Nium submission">
-                      {profileDetailQuery.data?.biometric_kyc && applicantKyc?.approved_method !== "manual_kyc" ? (
+                      {profileDetailQuery.data?.biometric_kyc && applicantKyc?.approved_method !== "manual_kyc" && applicantKyc?.biometric_url !== null ? (
                         <div className="mb-4 rounded-2xl border border-cyan-200 bg-gradient-to-br from-cyan-50 to-emerald-50 p-4 text-sm text-slate-900">
                           <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
                             <div>

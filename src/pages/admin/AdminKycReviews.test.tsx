@@ -1050,7 +1050,7 @@ it.each(["unknown", "rejected", "response_review", "submitting", "accepted"])("d
   expect(apiMocks.requestApi.mock.calls.filter(([path]) => path.endsWith("/submit-manual-kyc"))).toHaveLength(0);
 });
 
-it("requires Admin permission and an internally approved Manual decision for the new action", async () => {
+it("requires Admin permission for the Manual action", async () => {
   apiMocks.getAdminKycProfile.mockResolvedValue(manualDetail("awaiting_admin_submit", false));
   renderPage();
   fireEvent.click(await screen.findByRole("button", { name: "Review" }));
@@ -1065,33 +1065,46 @@ it("keeps the Manual button disabled for an unapproved profile", async () => {
   expect(await screen.findByRole("button", { name: "Submit Manual KYC" })).toBeDisabled();
 });
 
-it("preserves the Biometric decision and explains why it cannot be switched through Manual submit", async () => {
-  apiMocks.getAdminKycProfile.mockResolvedValue({ ...manualDetail(), applicant_kyc: {
-    ...manualApplicantStatus, approved_method: "biometric_kyc", provider_mode: "biometric_kyc",
+it.each(["biometric_kyc", null] as const)("allows explicit Manual submission with an existing %s approval and Biometric history", async (approvedMethod) => {
+  apiMocks.getAdminKycProfile.mockResolvedValueOnce({ ...manualDetail(), applicant_kyc: {
+    ...manualApplicantStatus, approved_method: approvedMethod, provider_mode: "biometric_kyc", workflow_state: "awaiting_provider", biometric_url: "https://verify.example.test/historical-session",
+  }, biometric_kyc: { status: "retry", mode: "biometric_kyc", url: "https://verify.example.test/historical-session", reference_id: "historical-reference" } }).mockResolvedValue({ ...manualDetail("accepted"), applicant_kyc: {
+    ...manualApplicantStatus, approved_method: approvedMethod, workflow_state: "accepted",
   } });
+  apiMocks.requestApi.mockImplementation(async (path: string) => path.endsWith("/submit-manual-kyc") ? {
+    message: "Manual KYC submitted and awaiting Nium compliance review.", state: "accepted", condition: null, biometric_url: null,
+    applicant_kyc: { ...manualApplicantStatus, approved_method: approvedMethod, workflow_state: "accepted" },
+  } : pageResponse);
   renderPage();
   fireEvent.click(await screen.findByRole("button", { name: "Review" }));
-  expect(await screen.findByRole("button", { name: "Submit Manual KYC" })).toBeDisabled();
+  expect(await screen.findByRole("button", { name: "Submit Manual KYC" })).toBeEnabled();
   expect(screen.getByRole("button", { name: "Submit KYC" })).toBeEnabled();
-  expect(screen.getByText(/Existing Biometric decisions or sessions cannot be switched here/)).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Submit Manual KYC" }));
+  fireEvent.click(screen.getByRole("button", { name: "Confirm Submit Manual KYC" }));
+  await waitFor(() => expect(apiMocks.requestApi).toHaveBeenCalledWith(
+    "/admin/users/20/kyc-profile/submit-manual-kyc", { method: "POST", token: "admin-token" },
+  ));
+  expect(apiMocks.requestApi.mock.calls.filter(([path]) => path.endsWith("/approve"))).toHaveLength(0);
+  await waitFor(() => expect(apiMocks.getAdminKycProfile).toHaveBeenCalledTimes(2));
+  expect(screen.queryByRole("link", { name: "Open Biometric KYC" })).not.toBeInTheDocument();
 });
 
 it("shows the sanitized provider eligibility blocker and refreshes status after a blocked Manual action", async () => {
   apiMocks.getAdminKycProfile.mockResolvedValueOnce(manualDetail()).mockResolvedValue({ ...manualDetail(),
     applicant_kyc: { ...manualApplicantStatus, provider_mode: "biometric_kyc", workflow_state: "waiting_provider_eligibility",
-      condition: "provider_manual_initial_mode_unverified" },
+      condition: "provider_applicant_eligibility_unverified" },
   });
   apiMocks.requestApi.mockImplementation(async (path: string) => {
-    if (path.endsWith("/submit-manual-kyc")) throw new Error("Nium must confirm an eligible Manual Applicant before submission.");
+    if (path.endsWith("/submit-manual-kyc")) throw new Error("Manual KYC requires eligible authenticated Applicant details.");
     return pageResponse;
   });
   renderPage();
   fireEvent.click(await screen.findByRole("button", { name: "Review" }));
   fireEvent.click(await screen.findByRole("button", { name: "Submit Manual KYC" }));
   fireEvent.click(screen.getByRole("button", { name: "Confirm Submit Manual KYC" }));
-  expect(await screen.findByText("Nium must confirm an eligible Manual Applicant before submission.", { selector: '[role="dialog"] div' })).toBeVisible();
+  expect(await screen.findByText("Manual KYC requires eligible authenticated Applicant details.", { selector: '[role="dialog"] div' })).toBeVisible();
   await waitFor(() => expect(apiMocks.getAdminKycProfile).toHaveBeenCalledTimes(2));
-  expect(await screen.findByText(/Initial Manual-mode eligibility requires provider confirmation; no Biometric fallback/)).toBeInTheDocument();
+  expect(await screen.findByText(/Nium must confirm Applicant identity and an eligible KYC status/)).toBeInTheDocument();
   expect(screen.queryByRole("link", { name: "Continue KYC" })).not.toBeInTheDocument();
 });
 
