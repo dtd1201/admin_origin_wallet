@@ -7,7 +7,7 @@ import { Input } from "@/components/ui/input";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { dynamicDispatchStates, dynamicMoney, getDynamicPayment, getDynamicPayments, type AdminDynamicPayment, type DynamicDispatchState } from "./dynamicMonitoring";
+import { swiftDisclosure, dynamicDispatchStates, dynamicMoney, getDynamicPayment, getDynamicPayments, type AdminDynamicPayment, type DynamicDispatchState } from "./dynamicMonitoring";
 
 const value = (text: string | number | null | undefined) => text === null || text === undefined || text === "" ? "Unavailable" : String(text);
 const message = (error: unknown) => error instanceof Error ? error.message : "Dynamic monitoring is unavailable.";
@@ -76,8 +76,11 @@ export default function AdminDynamicMonitoring() {
   </div>;
 }
 
-function DynamicPaymentDetail({ item: i }: { item: AdminDynamicPayment }) {
+export function DynamicPaymentDetail({ item: i }: { item: AdminDynamicPayment }) {
+  const swift = i.status_contract_version === "nium-dynamic-admin-status-v3" ? i.financial_semantics : null;
   const rows: [string, string][] = [
+    ...(swift ? [["Instructed payout", dynamicMoney(i.amounts.destination)], ["SWIFT charge treatment", "SHA · provider default omitted"],
+      ["Final recipient net", "Unknown — not guaranteed"], ["Intermediary deductions", "Unknown; may reduce payout"]] as [string,string][] : []),
     ["Transaction", i.id], ["Customer", `${value(i.customer.name)} · ${value(i.customer.email)} · #${i.customer.id}`],
     ["Beneficiary", `${value(i.beneficiary.name)} · #${i.beneficiary.id}`], ["Client reference", value(i.client_reference)],
     ["Financial contract", `${value(i.contract.version)} · ${i.contract.interpretation}`], ["V2 financial authority", i.contract.v2_authority ? "Verified customer consent" : "Unavailable"],
@@ -89,7 +92,7 @@ function DynamicPaymentDetail({ item: i }: { item: AdminDynamicPayment }) {
     ["Provider fee evidence", i.amounts.provider_fee_classification],
     [i.contract.v2_authority ? "Customer-confirmed Nium fees" : "Observed provider fees", i.amounts.provider_fees === null ? "Unavailable" : i.amounts.provider_fees.length
       ? i.amounts.provider_fees.map(dynamicMoney).join(", ") : "No fee records projected"],
-    ["Recipient net", dynamicMoney(i.amounts.recipient_net)], ["Reservation", value(i.reservation?.state)],
+    ["Recipient net", swift ? "Unknown — not guaranteed" : dynamicMoney(i.amounts.recipient_net)], ["Reservation", value(i.reservation?.state)],
     ["Reservation amount", dynamicMoney(i.reservation?.amount)], ["Debit posted", i.reservation?.debit_posted ? "Yes" : "No posting established"],
     ["Reservation released", value(i.reservation?.released_at)], ["Dispatch state", value(i.dispatch.state)],
     ["Submission attempts", value(i.dispatch.attempts)], ["Provider reference", value(i.dispatch.provider_reference)], ["Provider status", value(i.dispatch.provider_status)],
@@ -117,6 +120,7 @@ function DynamicPaymentDetail({ item: i }: { item: AdminDynamicPayment }) {
     ...Object.entries(i.times).map(([key, time]): [string, string] => [key.replace(/_/g, " "), value(time)]),
   ];
   return <section aria-label="Dynamic financial monitoring" className="space-y-4">
+    {swift && <p>{swiftDisclosure}</p>}
     <p>Provider PAID does not alone establish wallet settlement or beneficiary-bank delivery. {i.contract.v2_authority ? "RETURNED does not establish a refund; only actual posted return credits are shown." : "Historical fees are not verified V2 terms."}</p>
     {i.contract.interpretation === "UNSUPPORTED" && <p role="alert">Unsupported financial contract. Historical accounting interpretation is unavailable.</p>}
     <dl className="space-y-3">{rows.map(([label, text]) => <div key={label} className="grid gap-1 border-b pb-2 sm:grid-cols-2">
