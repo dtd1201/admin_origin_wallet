@@ -82,6 +82,8 @@ export const adminEndpointConfig = {
     import.meta.env.VITE_ADMIN_KYC_PROVIDER_SUBMISSIONS_PATH || "/admin/kyc-provider-submissions",
   amlScreenings: import.meta.env.VITE_ADMIN_AML_SCREENINGS_PATH || "/admin/aml-screenings",
   transactions: import.meta.env.VITE_ADMIN_TRANSACTIONS_PATH || "/admin/transactions",
+  transactionActivity: import.meta.env.VITE_ADMIN_TRANSACTION_ACTIVITY_PATH || "/admin/transaction-activity",
+  transferQueue: import.meta.env.VITE_ADMIN_TRANSFER_QUEUE_PATH || "/admin/transfer-queue",
   transfers: import.meta.env.VITE_ADMIN_TRANSFERS_PATH || "/admin/transfers",
   fxOrders: import.meta.env.VITE_ADMIN_FX_ORDERS_PATH || "/admin/fx-orders",
   wallets: import.meta.env.VITE_ADMIN_WALLETS_PATH || "/admin/wallets",
@@ -384,14 +386,14 @@ export const getAdminLedgerEntries = (query: string, token?: string | null) =>
 export const getAdminLedgerEntry = (id: number, token?: string | null) =>
   requestApi<AdminLedgerEntry>(`${adminEndpointConfig.ledgerEntries}/${id}`, { method: "GET", token });
 
-export const getAdminTransactionRecords = (page: number, token?: string | null) =>
-  requestApi<PaginatedResponse<AdminTransaction>>(`${adminEndpointConfig.transactions}?page=${page}`, {
+export const getAdminTransactionRecords = (page: number, token?: string | null, filters = "") =>
+  requestApi<PaginatedResponse<AdminTransaction>>(`${adminEndpointConfig.transactionActivity}?page=${page}${filters ? `&${filters}` : ""}`, {
     method: "GET",
     token,
   });
 
-export const getAdminTransactionRecord = (id: number, token?: string | null) =>
-  requestApi<AdminTransaction>(`${adminEndpointConfig.transactions}/${id}`, { method: "GET", token });
+export const getAdminTransactionRecord = (id: number | string, token?: string | null) =>
+  requestApi<AdminTransaction>(`${adminEndpointConfig.transactionActivity}/${encodeURIComponent(String(id))}`, { method: "GET", token });
 
 export const getContactSubmissions = (page = 1, token?: string | null) =>
   requestApi<PaginatedResponse<ContactSubmission>>(`${adminEndpointConfig.contactSubmissions}?page=${page}`, {

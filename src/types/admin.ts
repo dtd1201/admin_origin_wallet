@@ -697,8 +697,23 @@ export interface AdminAuthChallenge {
   expires_in_minutes?: number | null;
 }
 
+export interface PaymentMoney { amount: string; currency: string }
+export interface PaymentFinancials {
+  intent_id: string; authorized: PaymentMoney; reserved: PaymentMoney; posted_debit: PaymentMoney | null;
+  destination: PaymentMoney; refund: PaymentMoney; provider_status: string | null; financial_state: string;
+  reservation_state: string; payout_rail: string;
+  provider_records: { id: number; movement_id: string; billing: PaymentMoney; destination: PaymentMoney;
+    provider_status: string; settlement_status: string | null }[];
+}
 export interface AdminTransaction {
-  id: number;
+  id: number | string;
+  activity_key?: string;
+  record_kind?: "provider" | "dynamic";
+  payment?: PaymentFinancials;
+  provider_reference?: string | null;
+  correlation_pending?: boolean;
+  billing_observation?: PaymentMoney | null;
+  destination_observation?: PaymentMoney | null;
   user_id: number;
   provider_id: number;
   bank_account_id?: number | null;
@@ -707,7 +722,7 @@ export interface AdminTransaction {
   transaction_type?: string | null;
   direction?: string | null;
   currency: string;
-  amount: string | number;
+  amount: string | number | null;
   fee_amount?: string | number | null;
   description?: string | null;
   reference_text?: string | null;
@@ -775,6 +790,8 @@ export interface AdminPayoutInstruction {
 
 export interface AdminTransfer {
   id: number;
+  record_kind?: "legacy";
+  activity_key?: string;
   transfer_no: string;
   user_id: number;
   provider_id: number;
@@ -982,3 +999,9 @@ export interface ContactSubmission {
   created_at?: string | null;
   updated_at?: string | null;
 }
+
+export type DynamicQueueTransfer = Omit<AdminTransfer, "id" | "record_kind"> & {
+  id: string; record_kind: "dynamic"; activity_key: string; payment: PaymentFinancials;
+};
+export type QueueTransfer = AdminTransfer | DynamicQueueTransfer;
+export const isDynamicQueueTransfer = (row: QueueTransfer): row is DynamicQueueTransfer => row.record_kind === "dynamic";

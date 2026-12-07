@@ -6,7 +6,8 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowRightLeft, Clock3, Eye, ReceiptText, RefreshCcw } from "lucide-react";
 import { useAuth } from "@/contexts/AuthContext";
 import { adminEndpointConfig, requestApi } from "@/lib/api";
-import type { AdminTransfer } from "@/types/admin";
+import { isDynamicQueueTransfer, type AdminTransfer, type QueueTransfer } from "@/types/admin";
+import PaymentFinancialDetails from "./PaymentFinancialDetails";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -88,7 +89,7 @@ const statusClassName = (status: string) => {
 };
 
 type TransferListResponse = {
-  data: AdminTransfer[];
+  data: QueueTransfer[];
   current_page?: number;
   last_page?: number;
   total?: number;
@@ -104,6 +105,16 @@ const LegacyTransactions = () => {
   const queryClient = useQueryClient();
   const { toast } = useToast();
   const [page, setPage] = useState(1);
+  const [search, setSearch] = useState("");
+  const [status, setStatus] = useState("");
+  const [currency, setCurrency] = useState("");
+  const [sort, setSort] = useState("newest");
+  const [selectedDynamicId, setSelectedDynamicId] = useState<string | null>(null);
+  const filters = new URLSearchParams({ page: String(page), search, sort,
+    ...(status ? { status } : {}), ...(currency.length === 3 ? { currency } : {}) }).toString();
+  const dynamicDetail = useQuery({ queryKey: ["admin", "queue-dynamic-detail", selectedDynamicId, token],
+    enabled: !!token && !!selectedDynamicId, retry: false,
+    queryFn: () => requestApi<import("@/types/admin").AdminTransaction>(`${adminEndpointConfig.transferQueue}/${encodeURIComponent(`dynamic:${selectedDynamicId}`)}`, { method: "GET", token }), refetchInterval: 15000 });
   const [selectedTransferId, setSelectedTransferId] = useState<number | null>(null);
   const [pendingAction, setPendingAction] = useState<TransferAction | null>(null);
   const [now, setNow] = useState(Date.now);
@@ -120,10 +131,11 @@ const LegacyTransactions = () => {
   }, [selectedTransferId]);
 
   const transfersQuery = useQuery({
-    queryKey: ["admin", "transfers", page, token],
+    queryKey: ["admin", "transfers", page, token, filters],
+    refetchInterval: 15000,
     enabled: !!token,
     queryFn: async () =>
-      requestApi<TransferListResponse>(`${adminEndpointConfig.transfers}?page=${page}`, { method: "GET", token }),
+      requestApi<TransferListResponse>(`${adminEndpointConfig.transferQueue}?${filters}`, { method: "GET", token }),
   });
 
   const transferDetailQuery = useQuery({
@@ -220,12 +232,16 @@ const LegacyTransactions = () => {
   });
 
   const rows = transfersQuery.data?.data ?? [];
+  const openQueueDetail = (row: QueueTransfer) => {
+    if (isDynamicQueueTransfer(row)) { setSelectedTransferId(null); setPendingAction(null); setSelectedDynamicId(row.id); }
+    else { setSelectedDynamicId(null); setSelectedTransferId(row.id); }
+  };
   const responseMeta = transfersQuery.data?.meta;
   const mutationPending = actionBusy || approveMutation.isPending || rejectMutation.isPending || syncMutation.isPending;
   const currentPage = responseMeta?.current_page ?? transfersQuery.data?.current_page ?? page;
   const lastPage = responseMeta?.last_page ?? transfersQuery.data?.last_page ?? 1;
   const totalTransfers = responseMeta?.total ?? transfersQuery.data?.total ?? rows.length;
-  const awaitingApprovalOnPage = rows.filter(canApprove).length;
+  const awaitingApprovalOnPage = rows.filter((row) => !isDynamicQueueTransfer(row) && canApprove(row)).length;
   const inProviderFlowOnPage = rows.filter((row) =>
     ["submitted", "pending"].includes(row.status.toLowerCase()),
   ).length;
@@ -320,7 +336,7 @@ const LegacyTransactions = () => {
           <CardHeader className="flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
             <div>
               <CardTitle className="text-2xl">Transfer queue</CardTitle>
-              <CardDescription>Approve, reject, and sync payout status before money moves through Origin Wallet.</CardDescription>
+              <CardDescription>Review payments and transfer status. Available actions follow each payment workflow.</CardDescription>
             </div>
             <Button
               variant="outline"
@@ -333,6 +349,12 @@ const LegacyTransactions = () => {
             </Button>
           </CardHeader>
           <CardContent>
+            <div className="mb-4 flex flex-wrap items-center gap-3">
+              <input aria-label="Search transfer queue" placeholder="Search customer or reference" className="h-10 rounded-xl border px-3" value={search} onChange={(e) => { setSearch(e.target.value); setPage(1); }} />
+              <select aria-label="Transfer queue status" value={status} onChange={(e) => { setStatus(e.target.value); setPage(1); }}><option value="">All statuses</option>{["approval_required","pending","submitted","processing","completed","exception","failed","returned","refunded","cancelled"].map((s) => <option key={s}>{s}</option>)}</select>
+              <input aria-label="Transfer queue currency" placeholder="Currency" className="h-10 w-28 rounded-xl border px-3" maxLength={3} value={currency} onChange={(e) => { setCurrency(e.target.value.toUpperCase().replace(/[^A-Z]/g, "")); setPage(1); }} />
+              <select aria-label="Sort transfer queue" value={sort} onChange={(e) => { setSort(e.target.value); setPage(1); }}><option value="newest">Newest first</option><option value="oldest">Oldest first</option></select>
+            </div>
             {transfersQuery.isError && (
               <div className="mb-4 rounded-2xl border border-red-200 bg-red-50 p-4 text-sm text-red-700">
                 {transfersQuery.error instanceof Error ? transfersQuery.error.message : "Unable to load transfer queue."}
@@ -342,7 +364,7 @@ const LegacyTransactions = () => {
             <div className="space-y-4 lg:hidden">
               {rows.length > 0 ? (
                 rows.map((row) => (
-                  <div key={row.id} className="rounded-3xl border border-slate-200 bg-white p-4 shadow-sm">
+                  <div key={row.activity_key ?? `legacy:${row.id}`} className="rounded-3xl border border-slate-200 bg-white p-4 shadow-sm">
                     <div className="flex items-start justify-between gap-3">
                       <div className="min-w-0 flex-1">
                         <div className="break-all font-medium leading-5 text-slate-900">{displayTransferIdentifier(row.transfer_no)}</div>
@@ -358,7 +380,7 @@ const LegacyTransactions = () => {
                         <span>{transferProviderLabel(row.provider)}</span>
                       </div>
                       <div className="font-medium text-slate-900">
-                        <CurrencyDisplay currency={row.source_currency}>{formatAmount(row.source_amount, row.source_currency)}</CurrencyDisplay>
+                        <CurrencyDisplay currency={row.source_currency}>{formatAmount(row.source_amount, row.source_currency)}</CurrencyDisplay>{isDynamicQueueTransfer(row) && <span className="ml-1 text-xs font-normal">Authorized</span>}
                       </div>
                       <div className="text-xs text-slate-500">
                         {row.target_amount == null ? formatAmount(row.target_amount, row.target_currency) : <CurrencyDisplay currency={row.target_currency}>{formatAmount(row.target_amount, row.target_currency)}</CurrencyDisplay>}
@@ -366,7 +388,7 @@ const LegacyTransactions = () => {
                       {row.failure_reason && <div className="text-xs text-red-600">{row.failure_reason}</div>}
                     </div>
 
-                    <TransferActions transfer={row} disabled={mutationPending} onReview={() => setSelectedTransferId(row.id)} onSync={() => void runAction("sync", row)} />
+                    <TransferActions transfer={row} disabled={mutationPending} onReview={() => openQueueDetail(row)} onSync={() => { if (!isDynamicQueueTransfer(row)) void runAction("sync", row); }} />
                   </div>
                 ))
               ) : (
@@ -400,7 +422,7 @@ const LegacyTransactions = () => {
                 <TableBody>
                   {rows.length > 0 ? (
                     rows.map((row) => (
-                      <TableRow key={row.id} className="border-slate-100 transition-colors hover:bg-slate-50/70">
+                      <TableRow key={row.activity_key ?? `legacy:${row.id}`} className="border-slate-100 transition-colors hover:bg-slate-50/70">
                         <TableCell className="py-4 align-top">
                           <div className="break-all text-sm font-semibold leading-5 text-slate-950">
                             {displayTransferIdentifier(row.transfer_no)}
@@ -427,7 +449,7 @@ const LegacyTransactions = () => {
                         </TableCell>
                         <TableCell className="py-4 text-right align-top">
                           <div className="text-sm font-semibold tabular-nums text-slate-950">
-                            <CurrencyDisplay currency={row.source_currency}>{formatAmount(row.source_amount, row.source_currency)}</CurrencyDisplay>
+                            <CurrencyDisplay currency={row.source_currency}>{formatAmount(row.source_amount, row.source_currency)}</CurrencyDisplay>{isDynamicQueueTransfer(row) && <span className="ml-1 text-xs font-normal">Authorized</span>}
                           </div>
                           <div className="mt-2 text-xs tabular-nums text-slate-500">
                             {row.target_amount == null ? formatAmount(row.target_amount, row.target_currency) : <CurrencyDisplay currency={row.target_currency}>{formatAmount(row.target_amount, row.target_currency)}</CurrencyDisplay>}
@@ -450,8 +472,8 @@ const LegacyTransactions = () => {
                             transfer={row}
                             disabled={mutationPending}
                             compact
-                            onReview={() => setSelectedTransferId(row.id)}
-                            onSync={() => void runAction("sync", row)}
+                            onReview={() => openQueueDetail(row)}
+                            onSync={() => { if (!isDynamicQueueTransfer(row)) void runAction("sync", row); }}
                           />
                         </TableCell>
                       </TableRow>
@@ -537,6 +559,15 @@ const LegacyTransactions = () => {
         </DialogContent>
       </Dialog>
 
+      <Dialog open={selectedDynamicId !== null} onOpenChange={(open) => { if (!open) setSelectedDynamicId(null); }}>
+        <DialogContent className="max-h-[90vh] max-w-2xl overflow-y-auto">
+          <DialogHeader><DialogTitle>Transfer review</DialogTitle><DialogDescription>Automatic payment status and wallet accounting.</DialogDescription></DialogHeader>
+          {dynamicDetail.isLoading && <p role="status">Loading transfer detail…</p>}
+          {dynamicDetail.isError && <p role="alert">Unable to load payment detail.</p>}
+          {dynamicDetail.data?.payment && <PaymentFinancialDetails payment={dynamicDetail.data.payment} providerReference={dynamicDetail.data.provider_reference} />}
+          <Button variant="outline" disabled={dynamicDetail.isFetching} onClick={() => void dynamicDetail.refetch()}>Refresh transfer detail</Button>
+        </DialogContent>
+      </Dialog>
       <AlertDialog open={pendingAction !== null} onOpenChange={(open) => { if (!open) setPendingAction(null); }}>
         <AlertDialogContent>
           <AlertDialogHeader>
@@ -643,7 +674,7 @@ const TransferActions = ({
   disabled?: boolean;
   onReview: () => void;
   onSync: () => void;
-  transfer: AdminTransfer;
+  transfer: QueueTransfer;
 }) => (
   <div className={compact ? "flex flex-col items-end gap-1.5" : "mt-4 flex flex-wrap gap-2"}>
     <Button
@@ -656,7 +687,7 @@ const TransferActions = ({
       <Eye className="h-3.5 w-3.5" />
       Review
     </Button>
-    {canSync(transfer) && (
+    {!isDynamicQueueTransfer(transfer) && canSync(transfer) && (
       <Button
         size="sm"
         variant="outline"
@@ -674,7 +705,7 @@ const TransferActions = ({
 function TransactionNavigation() {
   const [view, setView] = useState<"legacy" | "dynamic">("legacy");
   return <><nav aria-label="Transaction workflows" className="flex flex-wrap gap-3 px-4 pt-5 sm:px-6 lg:px-10">
-    <Button variant={view === "legacy" ? "default" : "outline"} aria-pressed={view === "legacy"} onClick={() => setView("legacy")}>Legacy transfers</Button>
+    <Button variant={view === "legacy" ? "default" : "outline"} aria-pressed={view === "legacy"} onClick={() => setView("legacy")}>Transfer queue</Button>
     <Button variant={view === "dynamic" ? "default" : "outline"} aria-pressed={view === "dynamic"} onClick={() => setView("dynamic")}>Dynamic monitoring</Button>
   </nav>{view === "legacy" ? <LegacyTransactions /> : <AdminDynamicMonitoring />}</>;
 }
