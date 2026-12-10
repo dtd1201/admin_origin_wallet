@@ -180,55 +180,10 @@ const getProfileName = (profile: AdminKycProfile) =>
   profile.applicant_type === "business" ? profile.business_name || profile.legal_name : profile.legal_name;
 
 const getRequiredRequirementCount = (profile: AdminKycProfile) =>
-  profile.requirements?.filter((requirement) => requirement.status === "required").length ?? 0;
+  profile.requirements?.filter((requirement) => requirement.applicability?.blocking).length ?? 0;
 
-const hasBlockingRequiredRequirements = (profile: AdminKycProfile) => {
-  const requiredKeys = new Set(
-    profile.requirements
-      ?.filter((requirement) => requirement.status === "required")
-      .map((requirement) => requirement.key) ?? [],
-  );
-  const metadata = profile.metadata;
-  const isHkCorporateFull =
-    profile.applicant_type === "business" &&
-    String(metadata?.nium_region ?? "").toUpperCase() === "HK" &&
-    String(metadata?.nium_kyc_type ?? "").toLowerCase() === "full";
-
-  if (!isHkCorporateFull) return requiredKeys.size > 0;
-
-  const hasBusinessRegistration = profile.documents?.some(
-    (document) =>
-      ["submitted", "approved", "verified"].includes(
-        String(document.status).toLowerCase()
-      ) &&
-      [
-        "business_registration",
-        "business_registration_doc",
-        "certificate_of_incorporation",
-      ].includes(String(document.type).toLowerCase()),
-  ) ?? false;
-  const blockingKeys = [
-    "authorized_representative",
-    "authorized_representative_identity_document",
-    "beneficial_owner",
-    "beneficial_owner_identity_document",
-  ];
-  const niumV5Fields = metadata?.nium_v5_fields;
-  const isMultiLayeredCompany =
-    typeof niumV5Fields === "object" &&
-    niumV5Fields !== null &&
-    !Array.isArray(niumV5Fields) &&
-    (niumV5Fields as Record<string, unknown>).isMultiLayeredCompany === true;
-
-  if (isMultiLayeredCompany) {
-    blockingKeys.push("ownership_structure");
-  }
-
-  return (
-    !hasBusinessRegistration ||
-    blockingKeys.some((key) => requiredKeys.has(key))
-  );
-};
+const hasBlockingRequiredRequirements = (profile: AdminKycProfile) =>
+  profile.requirement_policy?.has_blockers ?? true;
 
 const isAmlClearForApproval = (
   status?: string | null,
@@ -255,6 +210,8 @@ const hasConfiguredAmlProvider = (screening: AdminAmlScreening) =>
   (screening.provider ?? screening.screening_provider) !== "unconfigured";
 
 type UpdateRequestTarget = {
+  existing_requirement_id?: number;
+  retarget_legacy?: boolean;
   key: string;
   label: string;
   category: string;
@@ -278,13 +235,18 @@ const profileUpdateTarget = (profile: AdminKycProfile): UpdateRequestTarget => (
 });
 
 const requirementUpdateTarget = (requirement: AdminKycRequirement): UpdateRequestTarget => ({
+  existing_requirement_id: requirement.id,
   key: requirement.key,
   label: requirement.label,
   category: requirement.category,
   requirement_type: requirement.requirement_type,
   subject_type: requirement.subject_type ?? null,
   subject_id: requirement.subject_id ?? null,
-  metadata: requirement.metadata ?? undefined,
+  metadata: {
+    ...(requirement.metadata?.document_type ? { document_type: requirement.metadata.document_type } : {}),
+    ...(requirement.metadata?.related_person_id ? { related_person_id: requirement.metadata.related_person_id } : {}),
+    ...(Array.isArray(requirement.metadata?.requested_fields) ? { requested_fields: requirement.metadata.requested_fields } : {}),
+  },
 });
 
 const documentUpdateTarget = (
@@ -299,8 +261,7 @@ const documentUpdateTarget = (
   subject_id: document.id,
   metadata: {
     document_type: document.type,
-    related_person_id: relatedPerson?.id ?? null,
-    related_person_name: relatedPerson?.legal_name ?? null,
+    ...(relatedPerson ? { related_person_id: relatedPerson.id, related_person_name: relatedPerson.legal_name } : {}),
   },
 });
 
@@ -314,6 +275,24 @@ const relatedPersonUpdateTarget = (person: AdminKycRelatedPerson): UpdateRequest
   metadata: {
     relationship_type: person.relationship_type,
   },
+});
+
+const personalCorrectionTarget = (
+  person: AdminKycRelatedPerson,
+  kind: "document" | "contact",
+  legacy?: UpdateRequestTarget | null,
+  documentType = "proof_of_address",
+): UpdateRequestTarget => ({
+  key: legacy?.key ?? `related_person_${person.id}_${kind === "document" ? documentType : "contact"}`,
+  label: `${person.legal_name} — ${kind === "document" ? documentType === "proof_of_address" ? "personal Proof of Address" : documentType : "mobile contact"}`,
+  category: kind === "document" ? "related_person_document" : "related_person",
+  requirement_type: kind === "document" ? "document" : "related_person",
+  subject_type: "related_person",
+  subject_id: person.id,
+  ...(legacy?.existing_requirement_id ? { existing_requirement_id: legacy.existing_requirement_id, retarget_legacy: true } : {}),
+  metadata: kind === "document"
+    ? { document_type: documentType, related_person_id: person.id }
+    : { requested_fields: ["metadata.phone", "metadata.mobile_country_code"] },
 });
 
 const AdminKycReviews = () => {
@@ -337,6 +316,9 @@ const AdminKycReviews = () => {
   const [updateRequestDialogOpen, setUpdateRequestDialogOpen] = useState(false);
   const [updateRequestTarget, setUpdateRequestTarget] = useState<UpdateRequestTarget | null>(null);
   const [updateRequestReason, setUpdateRequestReason] = useState("");
+  const [personalRequestKind, setPersonalRequestKind] = useState<"existing" | "document" | "contact">("existing");
+  const [requestPersonId, setRequestPersonId] = useState("");
+  const [personalDocumentType, setPersonalDocumentType] = useState("proof_of_address");
   const [selectedAmlScreening, setSelectedAmlScreening] = useState<AdminAmlScreening | null>(null);
   const [amlAction, setAmlAction] = useState<"confirm" | "clear" | null>(null);
   const [amlReviewNote, setAmlReviewNote] = useState("");
@@ -895,6 +877,8 @@ const AdminKycReviews = () => {
         method: "POST",
         token,
         body: {
+          existing_requirement_id: target.existing_requirement_id,
+          retarget_legacy: target.retarget_legacy,
           key: target.key,
           label: target.label,
           category: target.category,
@@ -922,11 +906,23 @@ const AdminKycReviews = () => {
 
   const openUpdateRequestDialog = (target: UpdateRequestTarget) => {
     setUpdateRequestTarget(target);
+    setPersonalRequestKind("existing");
+    setRequestPersonId("");
     setUpdateRequestReason("");
     setReviewError("");
     setReviewMessage("");
     setUpdateRequestDialogOpen(true);
   };
+
+  const openPersonalRequest = (legacy?: UpdateRequestTarget) => {
+    openUpdateRequestDialog(legacy ?? { key: "new_personal_item", label: "Personal KYC item", category: "related_person", requirement_type: "document" });
+    setPersonalRequestKind(legacy?.requirement_type === "related_person" ? "contact" : "document");
+    setPersonalDocumentType(typeof legacy?.metadata?.document_type === "string" ? legacy.metadata.document_type
+      : ["passport", "identity_document_front", "identity_document_back", "proof_of_address"].includes(legacy?.key ?? "") ? legacy!.key : "proof_of_address");
+  };
+  const requestPerson = selectedProfile?.related_persons?.find((person) => String(person.id) === requestPersonId);
+  const effectiveUpdateRequestTarget = personalRequestKind === "existing" ? updateRequestTarget
+    : requestPerson ? personalCorrectionTarget(requestPerson, personalRequestKind, updateRequestTarget?.existing_requirement_id ? updateRequestTarget : null, personalDocumentType) : null;
 
   const selectedRequiredRequirementsBlockApproval = selectedProfile
     ? hasBlockingRequiredRequirements(selectedProfile)
@@ -1511,6 +1507,9 @@ const AdminKycReviews = () => {
                         >
                           Request profile update
                         </Button>
+                        <Button type="button" variant="outline" size="sm" onClick={() => openPersonalRequest()}>
+                          Request personal item
+                        </Button>
                       </div>
                       <div className="grid gap-3 text-sm md:grid-cols-2">
                         <DetailItem label="Legal name" value={selectedProfile.legal_name} />
@@ -1565,6 +1564,13 @@ const AdminKycReviews = () => {
                               >
                                 <div>
                                   <div className="font-medium text-slate-900">{requirement.label}</div>
+                                  <div className="text-xs text-slate-500">
+                                    {requirement.applicability?.reason}
+                                    {requirement.metadata?.related_person_name ? ` · ${String(requirement.metadata.related_person_name)}` : ""}
+                                    {requirement.metadata?.relationship_type ? ` · ${String(requirement.metadata.relationship_type)}` : ""}
+                                    {requirement.metadata?.document_type ? ` · ${String(requirement.metadata.document_type)}` : ""}
+                                    {Array.isArray(requirement.metadata?.requested_fields) ? ` · ${requirement.metadata.requested_fields.join(", ")}` : ""}
+                                  </div>
                                   {requirement.rejection_reason && (
                                     <div className="text-xs text-red-600">{requirement.rejection_reason}</div>
                                   )}
@@ -1584,9 +1590,11 @@ const AdminKycReviews = () => {
                                     variant="outline"
                                     size="sm"
                                     className="rounded-full border-amber-200 text-amber-700 hover:bg-amber-50 hover:text-amber-800"
-                                    onClick={() => openUpdateRequestDialog(requirementUpdateTarget(requirement))}
+                                    onClick={() => requirement.applicability?.retargetable
+                                      ? openPersonalRequest(requirementUpdateTarget(requirement))
+                                      : openUpdateRequestDialog(requirementUpdateTarget(requirement))}
                                   >
-                                    Request update
+                                    {requirement.applicability?.retargetable ? "Correct request target" : "Request update"}
                                   </Button>
                                 </div>
                               </div>
@@ -1678,6 +1686,8 @@ const AdminKycReviews = () => {
                               </div>
                               <div className="mt-2 grid gap-2 text-slate-600 md:grid-cols-2">
                                 <DetailItem label="Role" value={person.relationship_type} />
+                                <DetailItem label="Mobile phone" value={String(person.metadata?.phone ?? "-")} />
+                                <DetailItem label="Mobile country code" value={String(person.metadata?.mobile_country_code ?? "-")} />
                                 <DetailItem label="Ownership" value={formatPercent(person.ownership_percentage)} />
                                 <DetailItem label="Country" value={person.country_code || "-"} />
                                 <DetailItem label="DOB" value={formatDateOnly(person.date_of_birth)} />
@@ -2050,6 +2060,10 @@ const AdminKycReviews = () => {
                     {selectedRequiredRequirementsBlockApproval && (
                       <div className="rounded-2xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-800">
                         Submit all required KYC requirements before approving this profile.
+                        <ul className="mt-1 list-disc pl-4">
+                          {selectedProfile.requirement_policy?.blockers.map((reason, index) => <li key={index}>{reason}</li>)}
+                          {!selectedProfile.requirement_policy && <li>Refresh the profile to confirm the requirement policy.</li>}
+                        </ul>
                       </div>
                     )}
 
@@ -2261,8 +2275,34 @@ const AdminKycReviews = () => {
           <div className="space-y-4">
             <div className="rounded-2xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
               <div className="text-xs font-semibold uppercase tracking-[0.16em] text-amber-700">Requested item</div>
-              <div className="mt-1 font-semibold">{updateRequestTarget?.label || "-"}</div>
+              <div className="mt-1 font-semibold">{effectiveUpdateRequestTarget?.label || "Select the person and requested item"}</div>
             </div>
+            {personalRequestKind !== "existing" && (
+              <div className="space-y-3">
+                {updateRequestTarget?.existing_requirement_id && (
+                  <p className="text-sm text-amber-800">This explicitly repairs the unresolved legacy request and preserves its ID and history.</p>
+                )}
+                <Label htmlFor="request-related-person">Related person</Label>
+                <select id="request-related-person" className="w-full rounded-xl border p-2" value={requestPersonId} onChange={(event) => setRequestPersonId(event.target.value)}>
+                  <option value="">Select the exact person</option>
+                  {selectedProfile?.related_persons?.map((person) => (
+                    <option key={person.id} value={person.id}>{person.legal_name} ({person.relationship_type}, #{person.id})</option>
+                  ))}
+                </select>
+                <Label htmlFor="personal-request-kind">Requested item</Label>
+                <select id="personal-request-kind" className="w-full rounded-xl border p-2" value={personalRequestKind} disabled={Boolean(updateRequestTarget?.existing_requirement_id)} onChange={(event) => setPersonalRequestKind(event.target.value as "document" | "contact")}>
+                  <option value="document">Personal Proof of Address</option>
+                  <option value="contact">Mobile phone and country code</option>
+                </select>
+                {personalRequestKind === "document" && <>
+                  <Label htmlFor="personal-document-type">Personal document type</Label>
+                  <select id="personal-document-type" className="w-full rounded-xl border p-2" value={personalDocumentType} onChange={(event) => setPersonalDocumentType(event.target.value)}>
+                    {["proof_of_address", "passport", "identity_document", "identity_document_front", "identity_document_back", "passport_front", "passport_back", "national_id", "national_id_front", "national_id_back", "driver_license", "driver_license_front", "driver_license_back", "authorized_representative_identity_document", "beneficial_owner_identity_document", "ubo_identity_document"].map((type) => <option key={type} value={type}>{type === "proof_of_address" ? "Personal Proof of Address" : type.replace(/_/g, " ")}</option>)}
+                  </select>
+                </>}
+                {personalRequestKind === "contact" && <p className="text-xs">Requested fields: metadata.phone, metadata.mobile_country_code</p>}
+              </div>
+            )}
             <div className="space-y-2">
               <Label htmlFor="update-request-reason">Reason sent to customer</Label>
               <Textarea
@@ -2284,6 +2324,7 @@ const AdminKycReviews = () => {
               />
             </div>
           </div>
+          {reviewError && <p role="alert" className="text-sm text-red-700">{reviewError}</p>}
           <DialogFooter>
             <Button type="button" variant="outline" onClick={() => setUpdateRequestDialogOpen(false)}>
               Cancel
@@ -2293,16 +2334,16 @@ const AdminKycReviews = () => {
               className="bg-amber-500 text-slate-950 hover:bg-amber-400"
               disabled={
                 !selectedProfile ||
-                !updateRequestTarget ||
+                !effectiveUpdateRequestTarget ||
                 !updateRequestReason.trim() ||
                 requestUpdateMutation.isPending
               }
               onClick={() =>
                 selectedProfile &&
-                updateRequestTarget &&
+                effectiveUpdateRequestTarget &&
                 void requestUpdateMutation.mutateAsync({
                   profile: selectedProfile,
-                  target: updateRequestTarget,
+                  target: effectiveUpdateRequestTarget,
                   reason: updateRequestReason,
                 })
               }

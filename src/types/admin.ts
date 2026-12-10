@@ -344,6 +344,7 @@ export interface AdminKycRelatedPerson {
   state?: string | null;
   postal_code?: string | null;
   country_code?: string | null;
+  metadata?: Record<string, unknown> | null;
   documents?: AdminKycDocument[];
   created_at?: string | null;
   updated_at?: string | null;
@@ -366,6 +367,17 @@ export interface AdminKycCompanyDirector {
   documents?: AdminKycDocument[];
 }
 
+export interface AdminKycRequirementTarget {
+  kind: "document" | "related_person" | "profile";
+  subject_type: string;
+  subject_id: number;
+  related_person_id: number | null;
+  document_type: string | null;
+  previous_document_id: number | null;
+  requested_fields: string[];
+  strict_fields: boolean;
+}
+
 export interface AdminKycRequirement {
   id: number;
   key: string;
@@ -373,6 +385,14 @@ export interface AdminKycRequirement {
   category: string;
   status: string;
   requirement_type: string;
+  applicability?: {
+    applicable: boolean;
+    blocking: boolean;
+    actionable: boolean;
+    retargetable: boolean;
+    reason: string;
+    target: AdminKycRequirementTarget | null;
+  };
   subject_type?: string | null;
   subject_id?: number | null;
   review_note?: string | null;
@@ -420,6 +440,7 @@ export interface AdminAmlScreening {
 }
 
 export interface AdminKycProfile {
+  requirement_policy?: { has_blockers: boolean; can_approve: boolean; blockers: string[] };
   id: number;
   user_id: number;
   user?: AdminUser | null;
