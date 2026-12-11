@@ -646,6 +646,8 @@ export interface AdminKycProviderAccount {
   user_id: number;
   provider_id: number;
   status: string;
+  external_customer_id?: string | null;
+  customer_id_verified_at?: string | null;
   provider_status?: string | null;
   provider_sub_status?: string | null;
   compliance_status?: string | null;

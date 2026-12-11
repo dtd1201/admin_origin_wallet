@@ -61,6 +61,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { Textarea } from "@/components/ui/textarea";
 import { Input } from "@/components/ui/input";
 import { CorporateRfiPanel } from "@/components/admin/CorporateRfiPanel";
+import { kycSubmissionPresentation, kycSubmissionUnresolved, manualKycRequiresReview } from "./kycSubmissionPresentation";
 
 const statusOptions = [
   { value: "all", label: "All statuses" },
@@ -686,7 +687,7 @@ const AdminKycReviews = () => {
   });
 
   const submitSelectedKyc = async (profile: AdminKycProfile) => {
-    if (submitKycInFlightRef.current) return;
+    if (submitKycInFlightRef.current || kycSubmissionUnresolved(applicantKyc)) return;
 
     submitKycInFlightRef.current = true;
     try {
@@ -952,7 +953,7 @@ const AdminKycReviews = () => {
   const isHkCorporateFull = selectedProfile?.applicant_type === "business"
     && String(selectedProfile.metadata?.nium_region).toUpperCase() === "HK"
     && String(selectedProfile.metadata?.nium_kyc_type).toLowerCase() === "full";
-  const manualKycTerminal = ["accepted", "submitting", "unknown", "rejected", "response_review"].includes(applicantKyc?.workflow_state ?? "");
+  const manualKycTerminal = manualKycRequiresReview(applicantKyc);
   const canSubmitManualKyc = !!token && profileDetailQuery.data?.permissions?.submit_manual_kyc === true
     && isHkCorporateFull && ["approved", "verified"].includes(selectedProfile?.status ?? "")
     && !manualKycTerminal
@@ -1261,7 +1262,7 @@ const AdminKycReviews = () => {
                           <p className="mt-3">Submit Manual KYC explicitly starts a separate Manual operation using the existing internal approval. Previous Biometric approval or submissions do not prevent this action; current eligibility and unresolved submissions are checked by the backend.</p>
                         )}
                         {applicantKyc?.workflow_state === "awaiting_admin_submit" && <p className="mt-3">Approval is complete. Submit Manual KYC explicitly starts the operation and checks provider eligibility.</p>}
-                        {["unknown", "submitting", "response_review", "rejected"].includes(applicantKyc?.workflow_state ?? "") && (
+                        {["blocked", "unknown", "submitting", "response_review", "rejected"].includes(applicantKyc?.workflow_state ?? "") && (
                           <p className="mt-3">Review the existing submission before taking further action. No new provider request will be replayed.</p>
                         )}
                       </div>
@@ -1937,6 +1938,8 @@ const AdminKycReviews = () => {
                       ) : providerSubmissionsQuery.data?.data.length ? (
                         <div className="space-y-3">
                           {providerSubmissionsQuery.data.data.map((submission) => {
+                            const presentation = kycSubmissionPresentation(submission,
+                              submission.kyc_profile_id === selectedProfile.id ? applicantKyc : null);
                             return (
                               <div key={submission.id} className="rounded-2xl border border-slate-200 p-4 text-sm">
                                 <div className="flex flex-wrap items-start justify-between gap-3">
@@ -1946,12 +1949,12 @@ const AdminKycReviews = () => {
                                       {submission.provider?.name || "Provider unavailable"}
                                     </div>
                                   </div>
-                                  <Badge className={statusClassName(submission.status)}>{submission.status}</Badge>
+                                  <Badge className={statusClassName(presentation.badgeStatus)}>{presentation.submissionStatus}</Badge>
                                 </div>
                                 <div className="mt-4 grid gap-3 text-slate-600 md:grid-cols-2 lg:grid-cols-3">
-                                  <DetailItem label="Submission status" value={submission.status} />
-                                  <DetailItem label="Provider account status" value={submission.provider_account?.status || "-"} />
-                                  <DetailItem label="Submitted" value={formatDate(submission.submitted_at)} />
+                                  <DetailItem label="Submission status" value={presentation.submissionStatus} />
+                                  <DetailItem label="Provider account status" value={presentation.accountStatus} />
+                                  <DetailItem label="Customer onboarding submitted" value={formatDate(presentation.onboardingSubmittedAt)} />
                                 </div>
                                 {submission.failure_reason ? (
                                   <div className="mt-3 rounded-xl border border-red-100 bg-red-50 p-3 text-red-700">
@@ -2025,7 +2028,7 @@ const AdminKycReviews = () => {
                         type="button"
                         variant="outline"
                         className="rounded-2xl border-cyan-300 text-cyan-800 hover:bg-cyan-50"
-                        disabled={isReviewing || submitKycMutation.isPending}
+                        disabled={isReviewing || submitKycMutation.isPending || kycSubmissionUnresolved(applicantKyc)}
                         onClick={() => setSubmitKycDialogOpen(true)}
                       >
                         {submitKycMutation.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : <ShieldCheck className="h-4 w-4" />}
@@ -2142,7 +2145,7 @@ const AdminKycReviews = () => {
             <Button
               type="button"
               className="bg-cyan-700 text-white hover:bg-cyan-800"
-              disabled={!selectedProfile || submitKycMutation.isPending}
+              disabled={!selectedProfile || submitKycMutation.isPending || kycSubmissionUnresolved(applicantKyc)}
               onClick={() => selectedProfile && void submitSelectedKyc(selectedProfile)}
             >
               {submitKycMutation.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : null}
