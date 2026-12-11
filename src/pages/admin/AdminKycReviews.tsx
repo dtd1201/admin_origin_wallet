@@ -1,3 +1,4 @@
+import { requirementUpdateTarget, type UpdateRequestTarget } from "./kycReviewTargets";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Building2, CheckCircle2, ExternalLink, Loader2, RefreshCcw, ShieldCheck, XCircle } from "lucide-react";
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
@@ -209,17 +210,6 @@ const isActiveAmlScreening = (screening: AdminAmlScreening) => screening.superse
 const hasConfiguredAmlProvider = (screening: AdminAmlScreening) =>
   (screening.provider ?? screening.screening_provider) !== "unconfigured";
 
-type UpdateRequestTarget = {
-  existing_requirement_id?: number;
-  retarget_legacy?: boolean;
-  key: string;
-  label: string;
-  category: string;
-  requirement_type: string;
-  subject_type?: string | null;
-  subject_id?: number | null;
-  metadata?: Record<string, unknown>;
-};
 
 const profileUpdateTarget = (profile: AdminKycProfile): UpdateRequestTarget => ({
   key: "profile_information",
@@ -234,20 +224,6 @@ const profileUpdateTarget = (profile: AdminKycProfile): UpdateRequestTarget => (
   },
 });
 
-const requirementUpdateTarget = (requirement: AdminKycRequirement): UpdateRequestTarget => ({
-  existing_requirement_id: requirement.id,
-  key: requirement.key,
-  label: requirement.label,
-  category: requirement.category,
-  requirement_type: requirement.requirement_type,
-  subject_type: requirement.subject_type ?? null,
-  subject_id: requirement.subject_id ?? null,
-  metadata: {
-    ...(requirement.metadata?.document_type ? { document_type: requirement.metadata.document_type } : {}),
-    ...(requirement.metadata?.related_person_id ? { related_person_id: requirement.metadata.related_person_id } : {}),
-    ...(Array.isArray(requirement.metadata?.requested_fields) ? { requested_fields: requirement.metadata.requested_fields } : {}),
-  },
-});
 
 const documentUpdateTarget = (
   document: AdminKycDocument,
@@ -863,6 +839,9 @@ const AdminKycReviews = () => {
     },
   });
 
+  const updateRequestInFlightRef = useRef(false);
+  const [updateRequestFieldErrors, setUpdateRequestFieldErrors] = useState<Record<string, string[]>>({});
+
   const requestUpdateMutation = useMutation({
     mutationFn: async ({
       profile,
@@ -900,12 +879,18 @@ const AdminKycReviews = () => {
       setReviewError("");
     },
     onError: (error) => {
-      setReviewError(error instanceof Error ? error.message : "Unable to request a KYC/KYB update.");
+      const apiError = (error && typeof error === "object" ? error : {}) as { status?: number; errors?: Record<string, string[]> };
+      setReviewError(apiError.status && apiError.status >= 500 ? "Unable to request a KYC/KYB update. Please retry."
+        : error instanceof Error ? error.message : "Unable to request a KYC/KYB update.");
+      setUpdateRequestFieldErrors(apiError.errors ?? {});
     },
+    onSettled: () => { updateRequestInFlightRef.current = false; },
   });
 
   const openUpdateRequestDialog = (target: UpdateRequestTarget) => {
     setUpdateRequestTarget(target);
+    setUpdateReviewNote("");
+    setUpdateRequestFieldErrors({});
     setPersonalRequestKind("existing");
     setRequestPersonId("");
     setUpdateRequestReason("");
@@ -921,8 +906,19 @@ const AdminKycReviews = () => {
       : ["passport", "identity_document_front", "identity_document_back", "proof_of_address"].includes(legacy?.key ?? "") ? legacy!.key : "proof_of_address");
   };
   const requestPerson = selectedProfile?.related_persons?.find((person) => String(person.id) === requestPersonId);
+  const selectedTargetDocument = selectedProfile?.documents?.find((document) => `document:${document.id}` === requestPersonId);
+  const companyDocumentType = requestPersonId.startsWith("company:") ? requestPersonId.slice(8) : null;
+  const confirmedDocumentTarget: UpdateRequestTarget | null = selectedTargetDocument
+    ? { ...documentUpdateTarget(selectedTargetDocument),
+        ...(updateRequestTarget?.existing_requirement_id ? { key: updateRequestTarget.key, existing_requirement_id: updateRequestTarget.existing_requirement_id, retarget_legacy: true } : {}) }
+    : companyDocumentType && selectedProfile
+      ? { key: updateRequestTarget?.key ?? `company_${companyDocumentType}`, label: companyDocumentType.replace(/_/g, " "),
+          existing_requirement_id: updateRequestTarget?.existing_requirement_id, retarget_legacy: Boolean(updateRequestTarget?.existing_requirement_id),
+          category: "document", requirement_type: "document", subject_type: "profile", subject_id: selectedProfile.id,
+          metadata: { document_type: companyDocumentType } }
+      : null;
   const effectiveUpdateRequestTarget = personalRequestKind === "existing" ? updateRequestTarget
-    : requestPerson ? personalCorrectionTarget(requestPerson, personalRequestKind, updateRequestTarget?.existing_requirement_id ? updateRequestTarget : null, personalDocumentType) : null;
+    : confirmedDocumentTarget ?? (requestPerson ? personalCorrectionTarget(requestPerson, personalRequestKind, updateRequestTarget?.existing_requirement_id ? updateRequestTarget : null, personalDocumentType) : null);
 
   const selectedRequiredRequirementsBlockApproval = selectedProfile
     ? hasBlockingRequiredRequirements(selectedProfile)
@@ -2258,6 +2254,7 @@ const AdminKycReviews = () => {
       <Dialog
         open={updateRequestDialogOpen}
         onOpenChange={(open) => {
+          if (updateRequestInFlightRef.current || requestUpdateMutation.isPending) return;
           setUpdateRequestDialogOpen(open);
           if (!open) {
             setUpdateRequestTarget(null);
@@ -2282,9 +2279,11 @@ const AdminKycReviews = () => {
                 {updateRequestTarget?.existing_requirement_id && (
                   <p className="text-sm text-amber-800">This explicitly repairs the unresolved legacy request and preserves its ID and history.</p>
                 )}
-                <Label htmlFor="request-related-person">Related person</Label>
+                <Label htmlFor="request-related-person">Exact correction target</Label>
                 <select id="request-related-person" className="w-full rounded-xl border p-2" value={requestPersonId} onChange={(event) => setRequestPersonId(event.target.value)}>
-                  <option value="">Select the exact person</option>
+                  <option value="">Select the exact subject or existing document</option>
+                  {personalRequestKind === "document" && selectedProfile?.documents?.map((document) => <option key={`document:${document.id}`} value={`document:${document.id}`}>Existing {document.type} (document #{document.id}{document.kyc_related_person_id ? `, person #${document.kyc_related_person_id}` : ", company"})</option>)}
+                  {personalRequestKind === "document" && selectedProfile?.applicant_type === "business" && ["proof_of_business_address", "business_registration", "certificate_of_incorporation", "ownership_structure", "account_opening_application_form"].map((type) => <option key={type} value={`company:${type}`}>Company — {type.replace(/_/g, " ")} (missing document)</option>)}
                   {selectedProfile?.related_persons?.map((person) => (
                     <option key={person.id} value={person.id}>{person.legal_name} ({person.relationship_type}, #{person.id})</option>
                   ))}
@@ -2294,7 +2293,7 @@ const AdminKycReviews = () => {
                   <option value="document">Personal Proof of Address</option>
                   <option value="contact">Mobile phone and country code</option>
                 </select>
-                {personalRequestKind === "document" && <>
+                {personalRequestKind === "document" && !confirmedDocumentTarget && <>
                   <Label htmlFor="personal-document-type">Personal document type</Label>
                   <select id="personal-document-type" className="w-full rounded-xl border p-2" value={personalDocumentType} onChange={(event) => setPersonalDocumentType(event.target.value)}>
                     {["proof_of_address", "passport", "identity_document", "identity_document_front", "identity_document_back", "passport_front", "passport_back", "national_id", "national_id_front", "national_id_back", "driver_license", "driver_license_front", "driver_license_back", "authorized_representative_identity_document", "beneficial_owner_identity_document", "ubo_identity_document"].map((type) => <option key={type} value={type}>{type === "proof_of_address" ? "Personal Proof of Address" : type.replace(/_/g, " ")}</option>)}
@@ -2325,8 +2324,10 @@ const AdminKycReviews = () => {
             </div>
           </div>
           {reviewError && <p role="alert" className="text-sm text-red-700">{reviewError}</p>}
+          {Object.entries(updateRequestFieldErrors).filter(([field]) => ["target", "reason", "review_note", "subject_id", "metadata.document_type", "retarget_legacy"].includes(field)).map(([field, errors]) =>
+            <p key={field} role="alert" className="text-sm text-red-700">{field === "reason" ? "Reason" : field === "review_note" ? "Review note" : "Correction target"}: {errors.join(" ")}</p>)}
           <DialogFooter>
-            <Button type="button" variant="outline" onClick={() => setUpdateRequestDialogOpen(false)}>
+            <Button type="button" variant="outline" disabled={requestUpdateMutation.isPending} onClick={() => setUpdateRequestDialogOpen(false)}>
               Cancel
             </Button>
             <Button
@@ -2338,15 +2339,13 @@ const AdminKycReviews = () => {
                 !updateRequestReason.trim() ||
                 requestUpdateMutation.isPending
               }
-              onClick={() =>
-                selectedProfile &&
-                effectiveUpdateRequestTarget &&
-                void requestUpdateMutation.mutateAsync({
-                  profile: selectedProfile,
-                  target: effectiveUpdateRequestTarget,
-                  reason: updateRequestReason,
-                })
-              }
+              onClick={() => {
+                if (!selectedProfile || !effectiveUpdateRequestTarget || updateRequestInFlightRef.current) return;
+                updateRequestInFlightRef.current = true;
+                setReviewError("");
+                setUpdateRequestFieldErrors({});
+                requestUpdateMutation.mutate({ profile: selectedProfile, target: effectiveUpdateRequestTarget, reason: updateRequestReason });
+              }}
             >
               Send update request
             </Button>

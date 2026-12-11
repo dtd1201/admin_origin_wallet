@@ -29,11 +29,13 @@ export interface ApiErrorPayload {
 
 export class ApiRequestError extends Error {
   status: number;
+  errors?: ApiValidationErrors;
 
-  constructor(message: string, status: number) {
+  constructor(message: string, status: number, errors?: ApiValidationErrors) {
     super(message);
     this.name = "ApiRequestError";
     this.status = status;
+    this.errors = errors;
   }
 }
 
@@ -471,7 +473,15 @@ export const requestApi = async <TResponse>(
     if ((response.status === 401 || response.status === 403) && typeof window !== "undefined") {
       window.dispatchEvent(new Event(adminUnauthorizedEvent));
     }
-    throw new ApiRequestError(await getResponseError(response), response.status);
+    let errors: ApiValidationErrors | undefined;
+    if (response.status === 422) {
+      try {
+        const payload = await response.clone().json() as ApiErrorPayload;
+        errors = Object.fromEntries(Object.entries(payload.errors ?? {}).filter(([, values]) =>
+          Array.isArray(values) && values.every((value) => typeof value === "string")));
+      } catch { /* Non-JSON errors use the normal safe fallback. */ }
+    }
+    throw new ApiRequestError(await getResponseError(response), response.status, errors);
   }
 
   if (response.status === 204) {
