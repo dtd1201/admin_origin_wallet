@@ -1,25 +1,29 @@
 import type { PaymentFinancials, PaymentMoney } from "@/types/admin";
+import { DetailRows, DetailSection } from "@/components/shared/PaymentDetails";
+import { detailMoney, detailText, parsePaymentDetailsAdmin, type PaymentDetailsAdmin } from "@/lib/paymentDetails";
 
-const money = (value: PaymentMoney | null) => value ? `${value.amount} ${value.currency}` : "Not posted";
+const money = (value: PaymentMoney | null) => value ? detailMoney(value) : "Not posted";
 
-export default function PaymentFinancialDetails({ payment: p, providerReference }: {
-  payment: PaymentFinancials; providerReference?: string | null;
+export default function PaymentFinancialDetails({ payment: p, providerReference, context }: {
+  payment: PaymentFinancials; providerReference?: string | null; context?: PaymentDetailsAdmin | null;
 }) {
-  const fields = [
-    ["Payment ID", p.intent_id], ["Provider reference", providerReference ?? "Unavailable"],
-    ["Authorized", money(p.authorized)], ["Reserved", money(p.reserved)],
-    ["Posted debit", money(p.posted_debit)], ["Destination payout", money(p.destination)],
-    ["Refund credited", money(p.refund)], ["Provider status", p.provider_status ?? "Unavailable"],
-    ["Financial state", p.financial_state], ["Reservation", p.reservation_state],
-  ];
-  return <section aria-label="Payment financial details" className="space-y-4">
-    <dl className="grid gap-3 sm:grid-cols-2">{fields.map(([label, value]) => <div key={label} className="rounded-2xl border p-3">
-      <dt className="text-xs text-slate-500">{label}</dt><dd className="mt-1 break-all font-medium">{value}</dd>
-    </div>)}</dl>
-    {p.payout_rail === "SWIFT" && <p>Intermediary bank charges may reduce the amount credited to the recipient.</p>}
-    {p.provider_records.length > 0 && <div aria-label="Correlated provider activity">{p.provider_records.map((row) => <div key={row.id} className="border-t py-3">
-      <p className="break-all">Movement: {row.movement_id}</p><p>Billing observation: {money(row.billing)}</p>
-      <p>Payout observation: {money(row.destination)}</p><p>{row.provider_status} · {row.settlement_status ?? "Settlement unverified"}</p>
-    </div>)}</div>}
-  </section>;
+  const admin = parsePaymentDetailsAdmin(context);
+  return <div aria-label="Payment financial details" className="min-w-0 space-y-7">
+    <DetailSection title="Accounting"><DetailRows rows={[
+      ["Authorized debit", money(p.authorized)], ["Posted debit", money(p.posted_debit)],
+      ["Reserved amount", money(p.reserved)], ["Refund credited", money(p.refund)],
+      ["Financial state", p.financial_state], ["Reservation state", p.reservation_state],
+    ]} /></DetailSection>
+    <DetailSection title="Provider and reconciliation"><DetailRows rows={[
+      ["Payment ID", p.intent_id], ["Provider reference", detailText(providerReference)],
+      ["Provider status", detailText(p.provider_status)], ["Customer ID", detailText(admin?.customer_id)],
+      ["Operational provider", detailText(admin?.provider_name)],
+      ["Reconciliation state", admin?.financial_reconciled == null ? "Unavailable" : admin.financial_reconciled ? "Reconciled" : "Pending — see financial state"],
+    ]} /><p className="mt-3 text-xs text-muted-foreground">Provider PAID and movement observations do not establish recipient-bank credit.</p>
+      {p.provider_records.length > 0 && <div aria-label="Correlated provider activity" className="mt-5 space-y-5">{p.provider_records.map((row) => <DetailRows key={row.id} rows={[
+        ["Movement", row.movement_id], ["Billing observation", detailMoney(row.billing)], ["Payout observation", detailMoney(row.destination)],
+        ["Movement provider status", row.provider_status], ["Movement settlement status", row.settlement_status ?? "Settlement unverified"],
+      ]} />)}</div>}
+    </DetailSection>
+  </div>;
 }

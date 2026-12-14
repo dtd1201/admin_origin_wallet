@@ -1,9 +1,12 @@
 import { requestApi } from "@/lib/api";
+import { parsePaymentDetails, parsePaymentDetailsAdmin, type PaymentDetails, type PaymentDetailsAdmin } from "@/lib/paymentDetails";
 
 export const dynamicDispatchStates = ["held", "eligible", "cancelled", "claimed", "submitted", "ambiguous", "matched", "exception"] as const;
 export type DynamicDispatchState = typeof dynamicDispatchStates[number];
 export type DynamicMoney = { currency: string; amount: string };
 type AdminDynamicPaymentCommon = {
+  payment_details?: PaymentDetails | null;
+  payment_details_admin?: PaymentDetailsAdmin | null;
   id: string;  record_type: "PAYMENT_INTENT";
   customer: { id: number; name: string | null; email: string | null };
   beneficiary: { id: number; name: string | null }; client_reference: string | null;
@@ -49,7 +52,8 @@ export function parseAdminDynamicPayment(x: unknown): AdminDynamicPayment | null
   if (x.status_contract_version !== "nium-dynamic-admin-status-v3") {
     if (x.financial_semantics !== undefined || (record(x.corridor) && x.corridor.payout_rail === "SWIFT")
       || (x.status_contract_version !== undefined && x.status_contract_version !== "nium-dynamic-admin-status-v2")) return null;
-    return x as AdminDynamicPayment;
+    return { ...x, payment_details: parsePaymentDetails(x.payment_details),
+      payment_details_admin: parsePaymentDetailsAdmin(x.payment_details_admin) } as AdminDynamicPayment;
   }
   const s = x.financial_semantics, a = x.amounts, c = x.corridor, f = x.financial_v2;
   if (x.record_type !== "PAYMENT_INTENT" || typeof x.id !== "string" || !x.id || !record(s) || !record(a) || !record(c) || !record(f)
@@ -125,6 +129,8 @@ export function parseAdminDynamicPayment(x: unknown): AdminDynamicPayment | null
   for (const [k,names] of Object.entries(shapes)) result[k] = record(x[k])
     ? Object.fromEntries(names.map((n) => [n,cleanMoney((x[k] as Record<string, unknown>)[n])])) : null;
   result.financial_semantics = s;
+  result.payment_details = parsePaymentDetails(x.payment_details);
+  result.payment_details_admin = parsePaymentDetailsAdmin(x.payment_details_admin);
   return result as AdminDynamicPayment;
 }
 export type AdminDynamicPage = { data: AdminDynamicPayment[]; page: number; per_page: number; has_more: boolean; next_page: number | null };

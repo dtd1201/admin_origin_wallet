@@ -8,6 +8,9 @@ import { useAuth } from "@/contexts/AuthContext";
 import { adminEndpointConfig, requestApi } from "@/lib/api";
 import { isDynamicQueueTransfer, type AdminTransfer, type QueueTransfer } from "@/types/admin";
 import PaymentFinancialDetails from "./PaymentFinancialDetails";
+import TransferPaymentDetails from "./TransferPaymentDetails";
+import PaymentDetails, { DetailRows } from "@/components/shared/PaymentDetails";
+import { activityFallback } from "@/lib/paymentDetails";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -16,7 +19,6 @@ import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, 
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { useToast } from "@/hooks/use-toast";
 import { canApprove, canApproveSgdLocal, canReject, canSync, hasCurrentTransferDetail, isSgdLocal, sameSnapshot } from "./niumTransferApproval";
-
 import AdminDynamicMonitoring from "./AdminDynamicMonitoring";
 
 type TransferAction = "approve" | "reject";
@@ -120,6 +122,16 @@ const LegacyTransactions = () => {
   const [now, setNow] = useState(Date.now);
   const attemptedApprovals = useRef(new Set<number>());
   const actionInFlight = useRef(false);
+  const detailTrigger = useRef<HTMLButtonElement | null>(null);
+  const restoreDetailFocus = (event: Event) => {
+    const trigger = detailTrigger.current;
+    detailTrigger.current = null;
+    if (trigger?.isConnected && !trigger.disabled && trigger.getClientRects().length > 0) {
+      event.preventDefault();
+      trigger.focus({ preventScroll: true });
+    }
+  };
+
   const [actionBusy, setActionBusy] = useState(false);
   const [failedPreflightId, setFailedPreflightId] = useState<number | null>(null);
 
@@ -233,6 +245,8 @@ const LegacyTransactions = () => {
 
   const rows = transfersQuery.data?.data ?? [];
   const openQueueDetail = (row: QueueTransfer) => {
+    const active = document.activeElement;
+    detailTrigger.current = active instanceof HTMLButtonElement ? active : null;
     if (isDynamicQueueTransfer(row)) { setSelectedTransferId(null); setPendingAction(null); setSelectedDynamicId(row.id); }
     else { setSelectedDynamicId(null); setSelectedTransferId(row.id); }
   };
@@ -536,8 +550,8 @@ const LegacyTransactions = () => {
       </div>
 
       <Dialog open={selectedTransferId !== null} onOpenChange={(open) => { if (!open) { setSelectedTransferId(null); setPendingAction(null); } }}>
-        <DialogContent className="max-h-[90vh] max-w-2xl overflow-y-auto">
-          <DialogHeader>
+        <DialogContent onCloseAutoFocus={restoreDetailFocus} className="wallet-ui max-h-[90dvh] w-[calc(100vw-2rem)] max-w-4xl overflow-y-auto rounded-3xl p-5 sm:p-8">
+          <DialogHeader className="sr-only">
             <DialogTitle>Transfer review</DialogTitle>
             <DialogDescription>Review the transfer lifecycle and customer-safe payment details before taking action.</DialogDescription>
           </DialogHeader>
@@ -560,11 +574,12 @@ const LegacyTransactions = () => {
       </Dialog>
 
       <Dialog open={selectedDynamicId !== null} onOpenChange={(open) => { if (!open) setSelectedDynamicId(null); }}>
-        <DialogContent className="max-h-[90vh] max-w-2xl overflow-y-auto">
-          <DialogHeader><DialogTitle>Transfer review</DialogTitle><DialogDescription>Automatic payment status and wallet accounting.</DialogDescription></DialogHeader>
+        <DialogContent onCloseAutoFocus={restoreDetailFocus} className="wallet-ui max-h-[90dvh] w-[calc(100vw-2rem)] max-w-4xl overflow-y-auto rounded-3xl p-5 sm:p-8">
+          <DialogHeader className="sr-only"><DialogTitle>Transfer review</DialogTitle><DialogDescription>Automatic payment status and wallet accounting.</DialogDescription></DialogHeader>
           {dynamicDetail.isLoading && <p role="status">Loading transfer detail…</p>}
           {dynamicDetail.isError && <p role="alert">Unable to load payment detail.</p>}
-          {dynamicDetail.data?.payment && <PaymentFinancialDetails payment={dynamicDetail.data.payment} providerReference={dynamicDetail.data.provider_reference} />}
+          {dynamicDetail.data && <PaymentDetails details={dynamicDetail.data.payment_details} fallback={activityFallback(dynamicDetail.data)} />}
+          {dynamicDetail.data?.payment && <PaymentFinancialDetails payment={dynamicDetail.data.payment} providerReference={dynamicDetail.data.provider_reference} context={dynamicDetail.data.payment_details_admin} />}
           <Button variant="outline" disabled={dynamicDetail.isFetching} onClick={() => void dynamicDetail.refetch()}>Refresh transfer detail</Button>
         </DialogContent>
       </Dialog>
@@ -585,29 +600,12 @@ const LegacyTransactions = () => {
 };
 
 const TransferReview = ({ transfer }: { transfer: AdminTransfer }) => {
-  const beneficiaryName = transfer.beneficiary?.company_name || transfer.beneficiary?.full_name;
-  const fields = [
-    ["Transfer ID", displayTransferIdentifier(transfer.transfer_no || transfer.id)],
-    ["Status", transferStatusLabel(transfer.status)],
-    ["Customer", [transfer.user?.full_name, transfer.user?.email].filter(Boolean).join(" · ") || `User #${transfer.user_id}`],
-    ["Source amount", formatAmount(transfer.source_amount, transfer.source_currency)],
-    ["Destination currency", transfer.target_currency],
-    ["Purpose", transfer.purpose_code || "Unavailable"],
-    ["Payment reference", transfer.reference_text || transfer.client_reference || "Unavailable"],
-    ["Target amount", formatAmount(transfer.target_amount, transfer.target_currency)],
-    ["Provider status", transfer.provider_status ? transferStatusLabel(transfer.provider_status) : "-"],
-    ["Failure reason", transfer.failure_reason || "-"],
-    ["Created", formatDate(transfer.created_at)],
-    ["Submitted", formatDate(transfer.submitted_at)],
-  ];
-  return <div className="space-y-4">
-    <dl className="grid gap-3 sm:grid-cols-2">{fields.map(([label, value]) => <div key={label} className="rounded-2xl border border-slate-200 bg-slate-50 p-4"><dt className="text-xs font-medium uppercase tracking-wide text-slate-500">{label}</dt><dd className="mt-1 text-sm text-slate-900">{value}</dd></div>)}</dl>
-    {beneficiaryName && <div className="rounded-2xl border border-slate-200 p-4"><div className="text-xs font-medium uppercase tracking-wide text-slate-500">Beneficiary summary</div><div className="mt-2 font-medium text-slate-900">{beneficiaryName}</div><div className="mt-1 text-sm text-slate-600">{[transfer.beneficiary?.bank_name, transfer.beneficiary?.country_code, transfer.beneficiary?.currency, transfer.beneficiary?.status].filter(Boolean).join(" · ")}</div></div>}
+  return <div className="min-w-0 space-y-7">
+    <TransferPaymentDetails transfer={transfer} />
     {(isSgdLocal(transfer) || transfer.payout_workflow) && <PayoutInstructionReview transfer={transfer} />}
     {["pending", "submitting", "processing"].includes(transfer.status) && <p role="status">Payment is {transfer.status}. Follow the existing operation status; do not approve it again.</p>}
     {["failed", "cancelled", "rejected", "completed"].includes(transfer.status) && <p role="status">Payment is {transfer.status}. This operation cannot be approved or resumed.</p>}
     {transfer.status === "submission_unknown" && <p role="alert">Provider outcome unknown. Do not submit again; reconcile the existing operation.</p>}
-    {(transfer.external_transfer_id || transfer.external_payment_id) && <div className="text-xs text-slate-500">Provider reference: {displayTransferIdentifier(transfer.external_transfer_id || transfer.external_payment_id)}</div>}
   </div>;
 };
 
@@ -624,13 +622,13 @@ const PayoutInstructionReview = ({ transfer }: { transfer: AdminTransfer }) => {
     ? formatAmount(terms.fee_amount, terms.fee_currency) : "Unavailable / unverified";
   const debit = confirmed && terms?.total_wallet_debit != null && terms.total_wallet_debit === amounts?.total_wallet_debit
     ? formatAmount(terms.total_wallet_debit, terms.fee_currency) : "Unavailable / unverified";
-  const fields = [
+  const fields: [string, string][] = [
     ["Accepted by", receipt?.accepted_by == null ? "Unavailable" : `Customer #${receipt.accepted_by}`],
     ["Customer accepted at", receipt?.accepted_at ? formatDate(receipt.accepted_at) : "Acceptance unavailable"],
     ["Accepted beneficiary", instruction?.receiving_account?.name || "Unavailable"],
     ["Receiving bank", instruction?.receiving_account?.bank || "Unavailable"],
     ["Receiving account ending", instruction?.receiving_account?.last_four || "Unavailable"],
-    ["Accepted corridor", instruction ? `${instruction.source_currency || "Unavailable"} → ${instruction.destination_currency || "Unavailable"} · ${transfer.beneficiary?.country_code || "Country unavailable"} · ${instruction.payout_method || "Method unavailable"}` : "Unavailable"],
+    ["Accepted corridor", instruction ? `${instruction.source_currency || "Unavailable"} → ${instruction.destination_currency || "Unavailable"} · ${instruction.payout_method || "Method unavailable"}` : "Unavailable"],
     ["Accepted source amount", instruction ? formatAmount(instruction.source_amount, instruction.source_currency) : "Unavailable"],
     ["Accepted destination currency", instruction?.destination_currency || "Unavailable"],
     ["Accepted FX rate", instruction?.rate || "Unavailable"],
@@ -638,7 +636,8 @@ const PayoutInstructionReview = ({ transfer }: { transfer: AdminTransfer }) => {
     ["Current quoted FX rate", amounts?.fx_rate || "Unavailable"],
     ["Current FX expiration", amounts?.fx_lock_expires_at ? formatDate(amounts.fx_lock_expires_at) : "Unavailable"],
     ["Accepted purpose", instruction?.purpose_code || "Unavailable"],
-    ["Accepted payment reference", instruction?.reference_text || instruction?.client_reference || "Not provided"],
+    ["Accepted payment reference", instruction?.reference_text || "Not provided"],
+    ["Accepted client reference", instruction?.client_reference || "Not provided"],
     ["Financial terms", terms ? terms.policy || terms.funding_basis || terms.pricing_version || "Unavailable" : "Unavailable"],
     ["Accepted authorization reference", terms?.authorization_reference || "Not provided"],
     ["Financial terms expiration", terms?.expires_at ? formatDate(terms.expires_at) : "Unavailable"],
@@ -650,11 +649,11 @@ const PayoutInstructionReview = ({ transfer }: { transfer: AdminTransfer }) => {
     ["Recovery review requested", formatDate(workflow?.recovery_review_requested_at)],
     ["Status reconciliation", workflow?.can_reconcile_status === true ? "Available to authorized Admins" : "Unavailable; authoritative outcome evidence may be required"],
   ];
-  return <section aria-label="Customer payment instruction" className="space-y-3 rounded-2xl border p-4">
+  return <section aria-label="Customer payment instruction" className="min-w-0 space-y-3 border-t border-border pt-6">
     <h3 className="font-medium">Customer payment instruction</h3>
     {!instruction && <p role="alert">Accepted customer instruction unavailable. Approval is blocked.</p>}
     {instruction && !sameSnapshot(instruction, workflow?.customer_instruction) && <p role="alert">The accepted instruction conflicts with or is unavailable in the current workflow. Approval is blocked.</p>}
-    <dl className="grid gap-3 sm:grid-cols-2">{fields.map(([label, value]) => <div key={label}><dt className="text-xs text-slate-500">{label}</dt><dd className="break-words text-sm">{value}</dd></div>)}</dl>
+    <DetailRows rows={fields} />
     {terms?.funding_basis === "principal_only_pilot" && <p>Accepted pilot reservation: {formatAmount(terms.reservation_amount, terms.fee_currency)}. Provider fees and total debit remain unverified.</p>}
     {terms?.policy === "one_time_uncapped" && <p>Accepted financial risk: additional NIUM charges are unknown, uncapped and not reserved.</p>}
     {terms?.pilot_reserve && <p>Accepted protected reserve: {formatAmount(terms.pilot_reserve.amount, terms.pilot_reserve.currency)} · Charge ceiling: {formatAmount(terms.pilot_reserve.charge_ceiling, terms.pilot_reserve.currency)}</p>}
@@ -714,4 +713,3 @@ export default function AdminTransactions() {
   const { token, user } = useAuth();
   return <TransactionNavigation key={`${user?.id ?? ""}:${token ?? ""}`} />;
 }
-

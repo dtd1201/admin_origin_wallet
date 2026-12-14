@@ -729,6 +729,8 @@ export interface PaymentFinancials {
     provider_status: string; settlement_status: string | null }[];
 }
 export interface AdminTransaction {
+  payment_details?: import("@/lib/paymentDetails").PaymentDetails | null;
+  payment_details_admin?: import("@/lib/paymentDetails").PaymentDetailsAdmin | null;
   id: number | string;
   activity_key?: string;
   record_kind?: "provider" | "dynamic";
@@ -804,7 +806,8 @@ export interface AdminPayoutInstruction {
   reference_text?: string;
   payout_method?: string;
   fx_quote_id?: number;
-  audit_id?: string;
+  audit_id?: string; // Historical captured instructions only.
+  quote_id?: string;
   rate?: string;
   expires_at?: string;
   receiving_account?: { name?: string | null; bank?: string | null; last_four?: string; sha256?: string };
@@ -812,6 +815,7 @@ export interface AdminPayoutInstruction {
 }
 
 export interface AdminTransfer {
+  payment_details?: import("@/lib/paymentDetails").PaymentDetails | null;
   id: number;
   record_kind?: "legacy";
   activity_key?: string;
