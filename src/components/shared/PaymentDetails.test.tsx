@@ -27,11 +27,11 @@ describe("historical payment document", () => {
   it("keeps agreed principal, actual principal, authorization, posted debit and fee components distinct", () => {
     render(<PaymentDetails details={paymentDetailsFixture()} fallback={fallback()} />);
     expect(screen.getByText("Amount sent")).toBeVisible();
-    expect(row("Source principal (agreed)")).toHaveTextContent("100 USD");
+    expect(row("Source principal (agreed)")).toHaveTextContent("100.00 USD");
     expect(row("Actual principal")).toHaveTextContent("100.01 USD");
-    expect(row("Authorized amount")).toHaveTextContent("100.3 USD");
+    expect(row("Authorized amount")).toHaveTextContent("100.30 USD");
     expect(row("Posted debit")).toHaveTextContent("100.30 USD");
-    expect(row("Transfer fee (agreed)")).toHaveTextContent("0.3 USD");
+    expect(row("Transfer fee (agreed)")).toHaveTextContent("0.30 USD");
     expect(row("Transfer fee (actual)")).toHaveTextContent("0.29 USD");
     expect(row("Executed exchange rate")).toHaveTextContent("Unavailable");
     expect(screen.getByText(/The amount credited by the recipient bank is not verified/)).toBeVisible();
@@ -45,13 +45,13 @@ describe("historical payment document", () => {
     expect(row("Actual principal")).toHaveTextContent("Unavailable");
     expect(row("Transfer fee (actual)")).toHaveTextContent("Unavailable");
     expect(screen.queryByText("Amount sent")).not.toBeInTheDocument();
-    expect(screen.queryByText("0 USD")).not.toBeInTheDocument();
+    expect(screen.queryByText("0.00 USD")).not.toBeInTheDocument();
   });
 
   it("preserves a verified zero fee and distinguishes an empty complete fee list", () => {
     const d = paymentDetailsFixture(); d.fees.agreed = [{ amount: "0", currency: "USD" }]; d.fees.actual = [];
     render(<PaymentDetails details={d} fallback={fallback()} />);
-    expect(row("Transfer fee (agreed)")).toHaveTextContent("0 USD");
+    expect(row("Transfer fee (agreed)")).toHaveTextContent("0.00 USD");
     expect(row("Transfer fee (actual)")).toHaveTextContent("No fee components");
     expect(detailFees(null)).toBe("Unavailable");
   });

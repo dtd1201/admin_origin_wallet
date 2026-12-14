@@ -2,7 +2,7 @@ import type { ReactNode } from "react";
 import { Badge } from "@/components/ui/badge";
 import { CurrencyDisplay } from "@/components/shared/CurrencyDisplay";
 import { detailDate, detailFees, detailMoney, detailRate, detailText, parsePaymentDetails,
-  type DetailMoney, type PaymentDetailsFallback } from "@/lib/paymentDetails";
+  type DetailMoney, type DisplayField, type PaymentDetailsFallback } from "@/lib/paymentDetails";
 
 export function DetailSection({ title, children }: { title: string; children: ReactNode }) {
   return <section aria-label={title} className="min-w-0 border-t border-border pt-6">
@@ -26,6 +26,17 @@ const statusTone = (status: string | null | undefined) => ["completed", "paid", 
 export default function PaymentDetails({ details, fallback }: { details?: unknown; fallback: PaymentDetailsFallback }) {
   const parsed = parsePaymentDetails(details);
   const d = parsed?.transaction_id === String(fallback.id) ? parsed : null;
+  const party = (field: DisplayField, value: string | null | undefined) => {
+    if (value == null) return "Unavailable";
+    const source = d?.display_sources?.[field];
+    const label = source === "current_linked_profile" ? "Current linked profile"
+      : source === "correlated_provider_webhook" ? "Historical provider record"
+      : source === "bound_dynamic_receiving_record" ? "Historical confirmed record"
+      : source === "retained_sgd_acceptance" ? "Historical accepted instruction" : null;
+    return label ? <span>{value}<span className="mt-1 block text-xs font-normal text-muted-foreground">{label}</span></span> : value;
+  };
+  const providerReportedPayout = d?.destination_amount_basis === "provider_reported_payout";
+  const payoutLabel = providerReportedPayout ? "Provider-reported payout" : "Destination payout";
   const kind = d?.record_kind ?? fallback.recordKind;
   const payment = kind === "dynamic" || kind === "legacy_payment";
   const state = d ? d.status : fallback.status;
@@ -54,13 +65,13 @@ export default function PaymentDetails({ details, fallback }: { details?: unknow
     ...(!payment && fallback.transactionType ? [["Transaction type", fallback.transactionType], ["Direction", detailText(d ? d.direction : fallback.direction)]] as [string, ReactNode][] : []),
     ...(payment ? [
       ["Pay with", d?.pay_with === "origin_wallet" ? "Origin Wallet" : "Unavailable"],
-      ["Transfer method", detailText(rail)],
+      ["Transfer method", party("transfer_method", rail)],
       [kind === "dynamic" ? "Source principal (agreed)" : "Source principal", detailMoney(source)],
       ["Actual principal", detailMoney(actual)], ["Authorized amount", detailMoney(authorized)],
-      ["Posted debit", detailMoney(posted)], ["Destination payout", detailMoney(destination)],
+      ["Posted debit", detailMoney(posted)], [payoutLabel, detailMoney(destination)],
       ...(d?.amounts.recipient_credited ? [["Recipient credited (verified)", detailMoney(d.amounts.recipient_credited)]] : []),
       ["Agreed exchange rate", detailRate(d ? d.exchange_rate.agreed : fallback.agreedRate ?? null)],
-      ["Executed exchange rate", detailRate(d?.exchange_rate.executed ?? null)],
+      [d?.display_sources?.["exchange_rate.executed"] === "correlated_provider_webhook" ? "Historical exchange rate (provider)" : "Executed exchange rate", detailRate(d?.exchange_rate.executed ?? null)],
       ["Transfer fee (agreed)", detailFees(d?.fees.agreed ?? null)],
       ["Transfer fee (actual)", detailFees(d?.fees.actual ?? null)],
       ["Payment reference", d && reference === null && d.provenance.instruction !== "unavailable" ? "Not provided / unavailable" : detailText(reference)],
@@ -96,21 +107,21 @@ export default function PaymentDetails({ details, fallback }: { details?: unknow
       <div className="min-w-0 break-words text-3xl font-semibold tracking-tight tabular-nums [overflow-wrap:anywhere] sm:text-4xl">
         {hero ? <CurrencyDisplay currency={hero.currency}>{detailMoney(hero)}</CurrencyDisplay> : "Unavailable"}
       </div>
-      {payment && <p className="text-sm text-muted-foreground">{`Destination payout: ${detailMoney(destination)}`}</p>}
-      {destination && <p className="text-xs leading-5 text-muted-foreground">{d?.destination_amount_basis === "saved_transfer_amount" || (!d && kind === "legacy_payment") ? "Saved transfer amount." : "Instructed payout."} The amount credited by the recipient bank is not verified here.</p>}
+      {payment && <p className="text-sm text-muted-foreground">{`${payoutLabel}: ${detailMoney(destination)}`}</p>}
+      {destination && <p className="text-xs leading-5 text-muted-foreground">{d?.destination_amount_basis === "saved_transfer_amount" || (!d && kind === "legacy_payment") ? "Saved transfer amount." : providerReportedPayout ? "Historical provider-reported payout; this is not a saved customer-agreed amount." : "Instructed payout."} The amount credited by the recipient bank is not verified here.</p>}
       {kind === "historical" && <p className="text-sm text-muted-foreground">Historical terms do not establish verified wallet settlement.</p>}
     </div>
     {payment ? <div className="grid min-w-0 gap-6 border-t border-border pt-6 sm:grid-cols-2 sm:gap-8">
       <section aria-label="From" className="min-w-0"><h3 className="mb-4 text-xs font-semibold uppercase tracking-[0.16em] text-muted-foreground">From</h3>
-        <DetailRows rows={[["Account name", detailText(d?.sender.name)], ["Source account", detailText(d?.sender.account_display)],
+        <DetailRows rows={[["Account name", party("sender.name", d?.sender.name)], ["Source account", detailText(d?.sender.account_display)],
           ["Payment source", d?.sender.account_kind === "wallet" ? "Origin Wallet balance" : detailText(d?.sender.account_kind)],
           ["Source currency", detailText(d ? d.sender.currency : fallback.sourceCurrency)]]} /></section>
       <section aria-label="To" className="min-w-0"><h3 className="mb-4 text-xs font-semibold uppercase tracking-[0.16em] text-muted-foreground">To</h3>
-        <DetailRows rows={[["Beneficiary account name", detailText(d?.beneficiary.name)], ["Bank location", detailText(d?.beneficiary.bank_country)],
-          ["Bank name", detailText(d?.beneficiary.bank_name)], ["Account number / IBAN", detailText(d?.beneficiary.account_display)],
-          ["Destination country", detailText(d?.beneficiary.destination_country)],
+        <DetailRows rows={[["Beneficiary account name", party("beneficiary.name", d?.beneficiary.name)], ["Bank location", detailText(d?.beneficiary.bank_country)],
+          ["Bank name", party("beneficiary.bank_name", d?.beneficiary.bank_name)], ["Account number / IBAN", party("beneficiary.account_display", d?.beneficiary.account_display)],
+          ["Destination country", party("beneficiary.destination_country", d?.beneficiary.destination_country)],
           ["Destination currency", detailText(destination?.currency ?? (d ? d.exchange_rate.agreed?.destination_currency : fallback.destinationCurrency))],
-          ...(d?.beneficiary.routing_display ? [["Routing / SWIFT code", d.beneficiary.routing_display]] as [string, ReactNode][] : [])]} /></section>
+          ...(d?.beneficiary.routing_display ? [["Routing / SWIFT code", party("beneficiary.routing_display", d.beneficiary.routing_display)]] as [string, ReactNode][] : [])]} /></section>
     </div> : <p className="border-t border-border pt-5 text-sm text-muted-foreground">Historical sender and recipient bank information is unavailable for this transaction record.</p>}
     <DetailSection title="Transaction information"><DetailRows rows={rows} /></DetailSection>
     {d?.disclosures.map((disclosure) => <p key={disclosure} className="border-t border-border pt-5 text-sm leading-6 text-muted-foreground">{disclosure}</p>)}

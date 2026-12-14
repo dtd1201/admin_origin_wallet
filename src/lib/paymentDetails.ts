@@ -1,7 +1,10 @@
 /** Display-only contract shared in source with the Admin portal. No pricing or party lookups. */
 export interface DetailMoney { amount: string; currency: string }
 export interface DetailRate { rate: string; source_currency: string; destination_currency: string }
+export type DisplaySource = "current_linked_profile" | "correlated_provider_webhook" | "bound_dynamic_receiving_record" | "retained_sgd_acceptance";
+export type DisplayField = "sender.name" | "beneficiary.name" | "beneficiary.bank_name" | "beneficiary.account_display" | "beneficiary.routing_display" | "beneficiary.destination_country" | "transfer_method" | "exchange_rate.executed";
 export interface PaymentDetails {
+  display_sources?: Partial<Record<DisplayField, DisplaySource>>;
   version: "payment-details-v1";
   record_kind: "dynamic" | "legacy_payment" | "provider_transaction";
   transaction_id: string | null; status: string | null; direction: string | null; client_reference: string | null;
@@ -11,7 +14,7 @@ export interface PaymentDetails {
     bank_name: string | null; account_display: string | null; routing_display: string | null };
   amounts: { source_principal: DetailMoney | null; actual_principal: DetailMoney | null; authorized_debit: DetailMoney | null;
     posted_debit: DetailMoney | null; destination: DetailMoney | null; recipient_credited: DetailMoney | null; recorded: DetailMoney | null };
-  destination_amount_basis: "instructed_payout" | "saved_transfer_amount" | null;
+  destination_amount_basis: "instructed_payout" | "saved_transfer_amount" | "provider_reported_payout" | null;
   fees: { agreed: DetailMoney[] | null; actual: DetailMoney[] | null };
   exchange_rate: { agreed: DetailRate | null; executed: DetailRate | null };
   pay_with: "origin_wallet" | null; transfer_method: "LOCAL" | "SWIFT" | null;
@@ -22,7 +25,7 @@ export interface PaymentDetails {
     actual_financials: "unavailable" | "retained_financial_receipt";
     instruction: "unavailable" | "bound_dynamic_consent" | "saved_transfer" | "retained_sgd_acceptance";
     beneficiary: "not_retained" | "retained_sgd_acceptance";
-    destination: "instructed_payout" | "saved_transfer_amount" | null };
+    destination: "instructed_payout" | "saved_transfer_amount" | "provider_reported_payout" | null };
 }
 export interface PaymentDetailsAdmin { customer_id: number; provider_name: string | null; financial_reconciled: boolean | null }
 
@@ -61,7 +64,7 @@ export function parsePaymentDetails(input: unknown): PaymentDetails | null {
   if (!record(a) || !amountKeys.every((key) => moneyOrNull(a[key])) || !record(fees) || !record(fx) || !record(p)
     || !["agreed", "actual"].every((key) => fees[key] === null || (Array.isArray(fees[key]) && fees[key].every(isMoney)))
     || !["agreed", "executed"].every((key) => fx[key] === null || isRate(fx[key]))
-    || ![null, "instructed_payout", "saved_transfer_amount"].includes(input.destination_amount_basis as string | null)
+    || ![null, "instructed_payout", "saved_transfer_amount", "provider_reported_payout"].includes(input.destination_amount_basis as string | null)
     || ![null, "origin_wallet"].includes(input.pay_with as string | null)
     || ![null, "LOCAL", "SWIFT"].includes(input.transfer_method as string | null)
     || !Array.isArray(input.disclosures) || !input.disclosures.every(text)
@@ -70,8 +73,24 @@ export function parsePaymentDetails(input: unknown): PaymentDetails | null {
     || !["unavailable", "retained_financial_receipt"].includes(String(p.actual_financials))
     || !["unavailable", "bound_dynamic_consent", "saved_transfer", "retained_sgd_acceptance"].includes(String(p.instruction))
     || !["not_retained", "retained_sgd_acceptance"].includes(String(p.beneficiary))
-    || ![null, "instructed_payout", "saved_transfer_amount"].includes(p.destination as string | null)) return null;
+    || ![null, "instructed_payout", "saved_transfer_amount", "provider_reported_payout"].includes(p.destination as string | null)) return null;
+  const displaySources: Partial<Record<DisplayField, DisplaySource>> = {};
+  if (input.display_sources !== undefined) {
+    const sources = input.display_sources;
+    // PHP encodes an empty associative map as []; older v1 payloads omit this addition.
+    if (!record(sources) && !(Array.isArray(sources) && sources.length === 0)) return null;
+    for (const field of ["sender.name", "beneficiary.name", "beneficiary.bank_name", "beneficiary.account_display",
+      "beneficiary.routing_display", "beneficiary.destination_country", "transfer_method", "exchange_rate.executed"] as DisplayField[]) {
+      const source = (sources as Record<string, unknown>)[field];
+      if (source === undefined) continue;
+      if (!["current_linked_profile", "correlated_provider_webhook", "bound_dynamic_receiving_record", "retained_sgd_acceptance"].includes(String(source))) return null;
+      displaySources[field] = source as DisplaySource;
+    }
+  }
+  const account = (input.beneficiary as Record<string, unknown>).account_display;
+  if (account !== null && (typeof account !== "string" || !/^•••• [A-Za-z0-9]{4}$/.test(account))) return null;
   const result: Record<string, unknown> = { version: input.version, record_kind: input.record_kind };
+  result.display_sources = displaySources;
   textFields.forEach((key) => { result[key] = input[key]; });
   Object.entries(groups).forEach(([key, names]) => {
     const group = input[key] as Record<string, unknown>;
@@ -99,8 +118,26 @@ export function detailDecimal(value: string): string {
   const [whole, fraction] = value.split(".");
   return whole.replace(/\B(?=(\d{3})+(?!\d))/g, ",") + (fraction === undefined ? "" : `.${fraction}`);
 }
+/** Currency scale comes from ECMA-402's ISO currency metadata; the amount never enters Number/Intl.
+ * Remove insignificant zero padding, pad to the currency minimum, preserve every meaningful extra digit.
+ * Unknown currencies keep their meaningful supplied precision rather than guessing a two-digit scale.
+ */
+export function detailCurrencyDecimal(value: string, code: string): string {
+  let scale: number | undefined;
+  const known = (() => {
+    const supported = (Intl as typeof Intl & { supportedValuesOf?: (key: string) => string[] }).supportedValuesOf;
+    // Older engines still format the portal's explicitly supported currencies correctly.
+    return supported ? supported("currency").includes(code)
+      : ["USD", "EUR", "GBP", "AUD", "CAD", "CHF", "HKD", "JPY", "KRW", "NZD", "SGD", "THB", "VND", "KWD", "BHD", "OMR", "JOD", "CLF"].includes(code);
+  })();
+  if (code === "CLF") scale = 4;
+  else if (known) scale = new Intl.NumberFormat("en", { style: "currency", currency: code }).resolvedOptions().minimumFractionDigits;
+  const [whole, supplied = ""] = value.split(".");
+  const fraction = supplied.replace(/0+$/, "").padEnd(scale ?? 0, "0");
+  return detailDecimal(whole + (fraction ? `.${fraction}` : ""));
+}
 export const detailMoney = (value: DetailMoney | null | undefined): string => value && isMoney(value)
-  ? `${detailDecimal(value.amount)} ${value.currency}` : "Unavailable";
+  ? `${detailCurrencyDecimal(value.amount, value.currency)} ${value.currency}` : "Unavailable";
 export const detailFees = (values: DetailMoney[] | null): string => values === null ? "Unavailable"
   : values.length === 0 ? "No fee components" : values.map(detailMoney).join(" + ");
 export const detailRate = (value: DetailRate | null): string => value
@@ -109,8 +146,9 @@ export const detailText = (value: string | number | null | undefined): string =>
 /** Journal balance context may be signed; it is never fed back into payment amounts. */
 export function detailBalance(value: string | number | null | undefined, code: string): string {
   if (value === null || value === undefined || value === "" || !currency(code)) return "Unavailable";
+  if (typeof value === "number" && !Number.isSafeInteger(value)) return "Unavailable";
   const amount = String(value);
-  return /^-?(0|[1-9]\d*)(\.\d+)?$/.test(amount) ? `${detailDecimal(amount)} ${code}` : "Unavailable";
+  return /^-?(0|[1-9]\d*)(\.\d+)?$/.test(amount) ? `${detailCurrencyDecimal(amount, code)} ${code}` : "Unavailable";
 }
 export function detailDate(value: string | null | undefined, dateOnly = false): string {
   if (!value) return "Unavailable";
@@ -137,7 +175,7 @@ export interface PaymentDetailsFallback {
 }
 export function legacyMoney(amount: string | number | null | undefined, code: string | null | undefined): DetailMoney | null {
   if (amount === null || amount === undefined || amount === "" || !currency(code)) return null;
-  const value = typeof amount === "number" && Number.isFinite(amount) ? String(amount) : amount;
+  const value = typeof amount === "number" && Number.isSafeInteger(amount) ? String(amount) : amount;
   return decimal(value) ? { amount: value, currency: code } : null;
 }
 type ActivityFallback = {
