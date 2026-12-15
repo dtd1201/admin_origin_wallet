@@ -1058,6 +1058,131 @@ it("requires Admin permission for the Manual action", async () => {
   expect(screen.getByRole("button", { name: "Submit KYC" })).toBeEnabled();
 });
 
+it("uses the existing Manual action for six eligible technical upload failures", async () => {
+  apiMocks.getAdminKycProfile.mockResolvedValue({ ...manualDetail("blocked"), applicant_kyc: {
+    ...manualApplicantStatus, workflow_state: "blocked", condition: "admission_review_required",
+    document_upload_recovery: { state: "retry_available", eligible: true, evaluation_allowed: true, condition: null, rejected_document_count: 6 },
+  } });
+  apiMocks.requestApi.mockImplementation(async (path: string) => path.endsWith("/submit-manual-kyc") ? {
+    message: "The existing application resumed.", state: "queued", condition: null, biometric_url: null,
+    applicant_kyc: { ...manualApplicantStatus, workflow_state: "queued" },
+  } : pageResponse);
+  renderPage();
+  fireEvent.click(await screen.findByRole("button", { name: "Review" }));
+  const button = await screen.findByRole("button", { name: "Submit Manual KYC" });
+  expect(button).toBeEnabled();
+  expect(screen.getByText(/Document upload retry available/)).toBeVisible();
+  fireEvent.click(button);
+  fireEvent.click(screen.getByRole("button", { name: "Confirm Submit Manual KYC" }));
+  await waitFor(() => expect(apiMocks.requestApi).toHaveBeenCalledWith(
+    "/admin/users/20/kyc-profile/submit-manual-kyc", { method: "POST", token: "admin-token" },
+  ));
+  expect(apiMocks.requestApi.mock.calls.filter(([path]) => path.endsWith("/approve"))).toHaveLength(0);
+});
+
+it("allows one-button evaluation while unsupported upload failures still prevent dispatch", async () => {
+  apiMocks.getAdminKycProfile.mockResolvedValue({ ...manualDetail("blocked"), applicant_kyc: {
+    ...manualApplicantStatus, workflow_state: "blocked", condition: "admission_review_required",
+    document_upload_recovery: { state: "reconciliation_required", eligible: false, evaluation_allowed: true,
+      condition: "file_upload_non_creation_unproven", rejected_document_count: null },
+  } });
+  apiMocks.requestApi.mockImplementation(async (path: string) => {
+    if (path.endsWith("/submit-manual-kyc")) throw new Error("The previous upload outcome could not be confirmed. Upload retry remains blocked.");
+    return pageResponse;
+  });
+  renderPage();
+  fireEvent.click(await screen.findByRole("button", { name: "Review" }));
+  const button = await screen.findByRole("button", { name: "Submit Manual KYC" });
+  expect(button).toBeEnabled();
+  expect(screen.getByText(/Document upload reconciliation required/)).toBeVisible();
+  expect(screen.getByText(/Recovery evaluation available/)).toBeVisible();
+  expect(screen.getByText(/checks retained evidence, current approval and document readiness/)).toBeVisible();
+  fireEvent.click(button);
+  fireEvent.click(screen.getByRole("button", { name: "Confirm Submit Manual KYC" }));
+  await waitFor(() => {
+    const messages = screen.getAllByText("The previous upload outcome could not be confirmed. Upload retry remains blocked.");
+    expect(messages.some((element) => {
+      try {
+        expect(element).toBeVisible();
+        return true;
+      } catch {
+        return false;
+      }
+    })).toBe(true);
+  });
+  await waitFor(() => expect(apiMocks.getAdminKycProfile).toHaveBeenCalledTimes(2));
+  expect(apiMocks.requestApi.mock.calls.filter(([path]) => path.endsWith("/submit-manual-kyc"))).toHaveLength(1);
+  expect(apiMocks.requestApi.mock.calls.filter(([path]) => path.endsWith("/approve"))).toHaveLength(0);
+});
+
+it.each(["reservation_requires_review", "invalid_approval", "customer_lookup_unconfirmed"])(
+  "does not enable unrelated blocked workflows for %s", async (condition) => {
+    apiMocks.getAdminKycProfile.mockResolvedValue({ ...manualDetail("blocked"), applicant_kyc: {
+      ...manualApplicantStatus, workflow_state: "blocked", condition,
+      document_upload_recovery: { state: "reconciliation_required", eligible: false, evaluation_allowed: true,
+        condition: "upload_reservation_unresolved", rejected_document_count: null },
+    } });
+    renderPage();
+    fireEvent.click(await screen.findByRole("button", { name: "Review" }));
+    expect(await screen.findByRole("button", { name: "Submit Manual KYC" })).toBeDisabled();
+  },
+);
+
+it.each(["accepted", "rejected", "unknown", "submitting", "response_review"])(
+  "does not let upload recovery eligibility override an existing %s Applicant operation", async (state) => {
+    apiMocks.getAdminKycProfile.mockResolvedValue({ ...manualDetail(state), applicant_kyc: {
+      ...manualApplicantStatus, workflow_state: state, condition: null,
+      document_upload_recovery: { state: "retry_available", eligible: true, evaluation_allowed: true, condition: null, rejected_document_count: 6 },
+    } });
+    renderPage();
+    fireEvent.click(await screen.findByRole("button", { name: "Review" }));
+    expect(await screen.findByRole("button", { name: "Submit Manual KYC" })).toBeDisabled();
+  },
+);
+
+it("does not allow recovery eligibility to override missing Admin permission", async () => {
+  apiMocks.getAdminKycProfile.mockResolvedValue({ ...manualDetail("blocked", false), applicant_kyc: {
+    ...manualApplicantStatus, workflow_state: "blocked", condition: "admission_review_required",
+    document_upload_recovery: { state: "retry_available", eligible: true, evaluation_allowed: true, condition: null, rejected_document_count: 6 },
+  } });
+  renderPage();
+  fireEvent.click(await screen.findByRole("button", { name: "Review" }));
+  expect(await screen.findByRole("button", { name: "Submit Manual KYC" })).toBeDisabled();
+});
+
+it("refreshes stale recovery eligibility after a server reconciliation rejection", async () => {
+  const recovery = { state: "retry_available", eligible: true, evaluation_allowed: true, condition: null, rejected_document_count: 6 };
+  apiMocks.getAdminKycProfile.mockResolvedValueOnce({ ...manualDetail("blocked"), applicant_kyc: {
+    ...manualApplicantStatus, workflow_state: "blocked", condition: "admission_review_required", document_upload_recovery: recovery,
+  } }).mockResolvedValue({ ...manualDetail("blocked"), applicant_kyc: {
+    ...manualApplicantStatus, workflow_state: "blocked", condition: "admission_review_required",
+    document_upload_recovery: { state: "reconciliation_required", eligible: false, evaluation_allowed: false,
+      condition: "approval_or_compliance_blocked", rejected_document_count: null },
+  } });
+  apiMocks.requestApi.mockImplementation(async (path: string) => {
+    if (path.endsWith("/submit-manual-kyc")) throw new Error("Document upload reconciliation is required.");
+    return pageResponse;
+  });
+  renderPage();
+  fireEvent.click(await screen.findByRole("button", { name: "Review" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Submit Manual KYC" }));
+  fireEvent.click(screen.getByRole("button", { name: "Confirm Submit Manual KYC" }));
+  await waitFor(() => {
+    const messages = screen.getAllByText("Document upload reconciliation is required.");
+    expect(messages.some((element) => {
+      try {
+        expect(element).toBeVisible();
+        return true;
+      } catch {
+        return false;
+      }
+    })).toBe(true);
+  });
+  await waitFor(() => expect(screen.getByRole("button", { name: "Submit Manual KYC" })).toBeDisabled());
+  expect(screen.getByText(/Document upload reconciliation required/)).toBeVisible();
+  expect(apiMocks.requestApi.mock.calls.filter(([path]) => path.endsWith("/submit-manual-kyc"))).toHaveLength(1);
+});
+
 it("keeps the Manual button disabled for an unapproved profile", async () => {
   apiMocks.getAdminKycProfile.mockResolvedValue({ ...manualDetail(), kyc_profile: { ...hkManualProfile, status: "submitted" } });
   renderPage();

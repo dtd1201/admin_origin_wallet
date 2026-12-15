@@ -61,5 +61,12 @@ export function kycSubmissionUnresolved(applicant?: AdminApplicantKycStatus | nu
 }
 
 export function manualKycRequiresReview(applicant?: AdminApplicantKycStatus | null): boolean {
+  const recovery = applicant?.document_upload_recovery;
+  if (recovery?.evaluation_allowed === true
+    && ["retry_available", "reconciliation_required"].includes(recovery.state)
+    && applicant?.approved_method === "manual_kyc"
+    && applicant?.workflow_state === "blocked"
+    && ["admission_review_required", "onboarding_unconfirmed"].includes(applicant.condition ?? "")) return false;
+  if (recovery?.state === "reconciliation_required") return true;
   return kycSubmissionUnresolved(applicant) || ["accepted", "rejected"].includes(applicant?.workflow_state ?? "");
 }

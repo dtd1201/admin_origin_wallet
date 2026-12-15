@@ -492,6 +492,13 @@ export interface AdminApplicantKycStatus {
   workflow_state: string | null;
   condition: string | null;
   biometric_url: string | null;
+  document_upload_recovery?: {
+    state: "not_applicable" | "retry_available" | "reconciliation_required";
+    eligible: boolean;
+    evaluation_allowed: boolean;
+    condition: string | null;
+    rejected_document_count: number | null;
+  };
 }
 
 export interface AdminApplicantManualKycSubmitResponse {

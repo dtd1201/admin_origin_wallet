@@ -89,6 +89,7 @@ const manualKycConditionMessage = (condition?: string | null) => ({
   documents_processing: "Approved documents are processing. An explicitly initiated operation will continue when they are available.",
   reservation_requires_review: "An existing Manual submission reservation requires review. No provider request will be replayed.",
   onboarding_unconfirmed: "Customer onboarding is unconfirmed. Review its reconciliation state before continuing.",
+  customer_lookup_unconfirmed: "Customer lookup is unconfirmed. The existing reference is preserved and Customer Creation remains blocked.",
   admission_review_required: "Current eligibility or submission evidence requires review.",
   invalid_approval: "The saved method decision requires review before submission.",
 }[condition ?? ""] ?? "");
@@ -1258,11 +1259,22 @@ const AdminKycReviews = () => {
                           <DetailItem label="Manual workflow" value={readableStatus(applicantKyc?.workflow_state)} />
                         </div>
                         {manualKycConditionMessage(applicantKyc?.condition) && <p className="mt-3">{manualKycConditionMessage(applicantKyc?.condition)}</p>}
+                        {applicantKyc?.document_upload_recovery?.state === "retry_available"
+                          && applicantKyc.document_upload_recovery.eligible === true && (
+                          <p role="status" className="mt-3">Document upload retry available. Use Submit Manual KYC to resume this approved application. Valid uploaded files will be reused.</p>
+                        )}
+                        {applicantKyc?.document_upload_recovery?.state === "reconciliation_required" && (
+                          <p role="status" className="mt-3">Document upload reconciliation required. The backend must verify upload recovery eligibility before sending another request. Approval and existing documents are preserved.</p>
+                        )}
+                        {applicantKyc?.document_upload_recovery?.evaluation_allowed === true
+                          && applicantKyc.document_upload_recovery.eligible !== true && (
+                          <p role="status" className="mt-3">Recovery evaluation available. Use Submit Manual KYC to check this application. The backend checks retained evidence, current approval and document readiness before allowing a controlled retry.</p>
+                        )}
                         {applicantKyc?.approved_method !== "manual_kyc" && (
                           <p className="mt-3">Submit Manual KYC explicitly starts a separate Manual operation using the existing internal approval. Previous Biometric approval or submissions do not prevent this action; current eligibility and unresolved submissions are checked by the backend.</p>
                         )}
                         {applicantKyc?.workflow_state === "awaiting_admin_submit" && <p className="mt-3">Approval is complete. Submit Manual KYC explicitly starts the operation and checks provider eligibility.</p>}
-                        {["blocked", "unknown", "submitting", "response_review", "rejected"].includes(applicantKyc?.workflow_state ?? "") && (
+                        {manualKycTerminal && ["blocked", "unknown", "submitting", "response_review", "rejected"].includes(applicantKyc?.workflow_state ?? "") && (
                           <p className="mt-3">Review the existing submission before taking further action. No new provider request will be replayed.</p>
                         )}
                       </div>
