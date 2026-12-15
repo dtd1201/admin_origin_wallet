@@ -989,6 +989,115 @@ const manualDetail = (workflowState = "awaiting_admin_submit", canSubmit = true)
   applicant_kyc: { ...manualApplicantStatus, workflow_state: workflowState },
   permissions: { submit_manual_kyc: canSubmit }, biometric_kyc: null,
 });
+const blockedLookupDetail = (condition: string, canSubmit = true) => ({
+  ...manualDetail("blocked", canSubmit),
+  applicant_kyc: { ...manualApplicantStatus, workflow_state: "blocked", condition,
+    document_upload_recovery: { state: "not_applicable" as const, eligible: false,
+      evaluation_allowed: false, condition: null, rejected_document_count: 0 } },
+});
+
+it.each(["onboarding_unconfirmed", "customer_lookup_unconfirmed"])(
+  "re-evaluates %s only after explicit confirmation through the existing Manual action", async (condition) => {
+    apiMocks.getAdminKycProfile.mockResolvedValue(blockedLookupDetail(condition));
+    apiMocks.requestApi.mockImplementation(async (path: string) => path.endsWith("/submit-manual-kyc") ? {
+      message: "Manual KYC submitted and awaiting Nium compliance review.", state: "accepted", condition: null,
+      biometric_url: null, applicant_kyc: { ...manualApplicantStatus, workflow_state: "accepted" },
+    } : pageResponse);
+    // Opening the application and reloading its detail must remain read-only.
+    const page = renderPage();
+    fireEvent.click(await screen.findByRole("button", { name: "Review" }));
+    expect(await screen.findByRole("button", { name: "Submit Manual KYC" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Submit KYC" })).toBeDisabled();
+    expect(apiMocks.requestApi.mock.calls.filter(([path]) => path.endsWith("/submit-manual-kyc"))).toHaveLength(0);
+    page.unmount();
+    renderPage();
+    fireEvent.click(await screen.findByRole("button", { name: "Review" }));
+    const button = await screen.findByRole("button", { name: "Submit Manual KYC" });
+    expect(button).toBeEnabled();
+    expect(apiMocks.requestApi.mock.calls.filter(([path]) => path.endsWith("/submit-manual-kyc"))).toHaveLength(0);
+    // The next detail refresh reflects the backend result, rather than a local success projection.
+    apiMocks.getAdminKycProfile.mockResolvedValue(manualDetail("accepted"));
+    fireEvent.click(button);
+    expect(screen.getByText("Submit Manual KYC to Nium?")).toBeVisible();
+    expect(apiMocks.requestApi.mock.calls.filter(([path]) => path.endsWith("/submit-manual-kyc"))).toHaveLength(0);
+    fireEvent.click(screen.getByRole("button", { name: "Confirm Submit Manual KYC" }));
+    await waitFor(() => expect(apiMocks.requestApi).toHaveBeenCalledWith(
+      "/admin/users/20/kyc-profile/submit-manual-kyc", { method: "POST", token: "admin-token" },
+    ));
+    expect(await screen.findByText("Manual KYC submitted and awaiting Nium compliance review.")).toBeVisible();
+    await waitFor(() => expect(apiMocks.getAdminKycProfile).toHaveBeenCalledTimes(3));
+    await waitFor(() => expect(apiMocks.getAdminKycProviderSubmissions).toHaveBeenCalledTimes(3));
+    await waitFor(() => expect(apiMocks.requestApi.mock.calls.filter(([path, options]) => path === "/admin/kyc-profiles?page=1" && options.method === "GET")).toHaveLength(3));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Submit Manual KYC" })).toBeDisabled());
+    expect(apiMocks.requestApi.mock.calls.filter(([path]) => path.endsWith("/submit-manual-kyc"))).toHaveLength(1);
+    expect(apiMocks.requestApi.mock.calls.filter(([, options]) => options.method === "POST")).toHaveLength(1);
+  },
+);
+
+it.each(["onboarding_unconfirmed", "customer_lookup_unconfirmed"])(
+  "shows a backend hold after %s re-entry and refreshes without claiming success", async (condition) => {
+    apiMocks.getAdminKycProfile.mockResolvedValueOnce(blockedLookupDetail(condition))
+      .mockResolvedValue(blockedLookupDetail("reservation_requires_review"));
+    apiMocks.requestApi.mockImplementation(async (path: string) => {
+      if (path.endsWith("/submit-manual-kyc")) throw new Error("An existing Manual submission reservation requires review. No provider request will be replayed.");
+      return pageResponse;
+    });
+    renderPage();
+    fireEvent.click(await screen.findByRole("button", { name: "Review" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Submit Manual KYC" }));
+    fireEvent.click(screen.getByRole("button", { name: "Confirm Submit Manual KYC" }));
+    expect(await screen.findByText("An existing Manual submission reservation requires review. No provider request will be replayed.",
+      { selector: '[role="dialog"] div' })).toBeVisible();
+    await waitFor(() => expect(apiMocks.getAdminKycProfile).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(apiMocks.getAdminKycProviderSubmissions).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Submit Manual KYC" })).toBeDisabled());
+    expect(screen.queryByText("Manual KYC submission")).not.toBeInTheDocument();
+    expect(apiMocks.requestApi.mock.calls.filter(([path]) => path.endsWith("/submit-manual-kyc"))).toHaveLength(1);
+    expect(apiMocks.requestApi.mock.calls.filter(([, options]) => options.method === "POST")).toHaveLength(1);
+  },
+);
+
+it.each(["reservation_requires_review", "admission_review_required", "invalid_approval", "security_conflict", "unrecognized_hold"])(
+  "keeps blocked %s locked when document recovery does not apply", async (condition) => {
+    apiMocks.getAdminKycProfile.mockResolvedValue(blockedLookupDetail(condition));
+    renderPage();
+    fireEvent.click(await screen.findByRole("button", { name: "Review" }));
+    expect(await screen.findByRole("button", { name: "Submit Manual KYC" })).toBeDisabled();
+    expect(apiMocks.requestApi.mock.calls.filter(([, options]) => options.method === "POST")).toHaveLength(0);
+  },
+);
+
+it.each(["onboarding_unconfirmed", "customer_lookup_unconfirmed"].flatMap((condition) =>
+  ["unknown", "response_review", "submitting", "accepted", "rejected"].map((state) => [condition, state]),
+))("does not let %s override Applicant state %s", async (condition, state) => {
+  const detail = blockedLookupDetail(condition);
+  apiMocks.getAdminKycProfile.mockResolvedValue({ ...detail, applicant_kyc: { ...detail.applicant_kyc, workflow_state: state } });
+  renderPage();
+  fireEvent.click(await screen.findByRole("button", { name: "Review" }));
+  expect(await screen.findByRole("button", { name: "Submit Manual KYC" })).toBeDisabled();
+  expect(apiMocks.requestApi.mock.calls.filter(([, options]) => options.method === "POST")).toHaveLength(0);
+});
+
+it.each(["onboarding_unconfirmed", "customer_lookup_unconfirmed"].flatMap((condition) =>
+  ["no_permission", "unapproved", "biometric", "no_method", "non_hk", "document_hold", "revoked_or_compliance_hold"].map((gate) => [condition, gate]),
+))("does not let %s bypass %s admission", async (condition, gate) => {
+  const detail = blockedLookupDetail(condition, gate !== "no_permission");
+  if (gate === "unapproved") detail.kyc_profile = { ...detail.kyc_profile, status: "submitted" };
+  if (gate === "non_hk") detail.kyc_profile = { ...detail.kyc_profile, metadata: { nium_region: "UK", nium_kyc_type: "full" } };
+  const applicant = { ...detail.applicant_kyc,
+    approved_method: gate === "biometric" ? "biometric_kyc" : gate === "no_method" ? null : "manual_kyc",
+    ...(gate === "document_hold" || gate === "revoked_or_compliance_hold" ? { document_upload_recovery: {
+      state: "reconciliation_required", eligible: false, evaluation_allowed: false,
+      condition: gate === "document_hold" ? "upload_reservation_unresolved" : "approval_or_compliance_blocked",
+      rejected_document_count: null,
+    } } : {}),
+  };
+  apiMocks.getAdminKycProfile.mockResolvedValue({ ...detail, applicant_kyc: applicant });
+  renderPage();
+  fireEvent.click(await screen.findByRole("button", { name: "Review" }));
+  expect(await screen.findByRole("button", { name: "Submit Manual KYC" })).toBeDisabled();
+  expect(apiMocks.requestApi.mock.calls.filter(([, options]) => options.method === "POST")).toHaveLength(0);
+});
 
 it("shows a separate Manual action without initiating on page load and refreshes status after explicit submission", async () => {
   apiMocks.getAdminKycProfile.mockResolvedValueOnce({ ...manualDetail(), biometric_kyc: {
@@ -1022,19 +1131,21 @@ it("shows a separate Manual action without initiating on page load and refreshes
   expect(screen.getByRole("button", { name: "Submit Manual KYC" })).toBeDisabled();
 });
 
-it("prevents repeated Manual clicks and disables both submission actions while pending", async () => {
+it.each(["awaiting_admin_submit", "onboarding_unconfirmed", "customer_lookup_unconfirmed"])("prevents repeated Manual clicks and disables both submission actions while pending for %s", async (condition) => {
   let resolveManual!: (value: unknown) => void;
   const pending = new Promise((resolve) => { resolveManual = resolve; });
-  apiMocks.getAdminKycProfile.mockResolvedValue(manualDetail());
+  apiMocks.getAdminKycProfile.mockResolvedValue(condition === "awaiting_admin_submit" ? manualDetail() : blockedLookupDetail(condition));
   apiMocks.requestApi.mockImplementation((path: string) => path.endsWith("/submit-manual-kyc") ? pending : Promise.resolve(pageResponse));
   renderPage();
   fireEvent.click(await screen.findByRole("button", { name: "Review" }));
   const biometricButton = await screen.findByRole("button", { name: "Submit KYC" });
-  fireEvent.click(await screen.findByRole("button", { name: "Submit Manual KYC" }));
+  const manualButton = await screen.findByRole("button", { name: "Submit Manual KYC" });
+  fireEvent.click(manualButton);
   const confirm = screen.getByRole("button", { name: "Confirm Submit Manual KYC" });
   fireEvent.click(confirm);
   fireEvent.click(confirm);
   await waitFor(() => expect(confirm).toBeDisabled());
+  expect(manualButton).toBeDisabled();
   expect(biometricButton).toBeDisabled();
   expect(apiMocks.requestApi.mock.calls.filter(([path]) => path.endsWith("/submit-manual-kyc"))).toHaveLength(1);
   resolveManual({ message: "Manual KYC is pending while approved documents become available.", state: "waiting_documents",
@@ -1116,7 +1227,7 @@ it("allows one-button evaluation while unsupported upload failures still prevent
 });
 
 it.each(["reservation_requires_review", "invalid_approval", "customer_lookup_unconfirmed"])(
-  "does not enable unrelated blocked workflows for %s", async (condition) => {
+  "keeps document reconciliation holds for %s when recovery does not admit evaluation", async (condition) => {
     apiMocks.getAdminKycProfile.mockResolvedValue({ ...manualDetail("blocked"), applicant_kyc: {
       ...manualApplicantStatus, workflow_state: "blocked", condition,
       document_upload_recovery: { state: "reconciliation_required", eligible: false, evaluation_allowed: true,

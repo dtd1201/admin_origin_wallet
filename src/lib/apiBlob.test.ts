@@ -42,7 +42,7 @@ describe("requestApiBlob", () => {
     })));
 
     await expect(requestApiBlob("/api/kyc-documents/20/token", { token: "admin-token" }))
-      .rejects.toEqual(expect.objectContaining<ApiRequestError>({ status, message }));
+      .rejects.toEqual(expect.objectContaining<Pick<ApiRequestError, "status" | "message">>({ status, message }));
   });
 
   it("reports network failures without creating a preview", async () => {
