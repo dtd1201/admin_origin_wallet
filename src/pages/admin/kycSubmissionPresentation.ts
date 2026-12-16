@@ -68,6 +68,12 @@ export function manualKycRequiresReview(applicant?: AdminApplicantKycStatus | nu
     && applicant?.workflow_state === "blocked"
     && ["admission_review_required", "onboarding_unconfirmed"].includes(applicant.condition ?? "")) return false;
   if (recovery?.state === "reconciliation_required") return true;
+  if (applicant?.post_customer_continuation_eligible === true
+    && applicant.approved_method === "manual_kyc"
+    && (applicant.provider_mode === null || applicant.provider_mode === "manual_kyc")
+    && applicant.workflow_state === "blocked"
+    && applicant.condition === "admission_review_required"
+    && ["kyc_required", "retry"].includes(applicant.current_status ?? "")) return false;
   // Permit evaluation through the existing action; backend admission still owns
   // approval, original Manual initiation, customer-write fences and idempotency.
   if (applicant?.approved_method === "manual_kyc"

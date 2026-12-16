@@ -492,6 +492,7 @@ export interface AdminApplicantKycStatus {
   workflow_state: string | null;
   condition: string | null;
   biometric_url: string | null;
+  post_customer_continuation_eligible?: boolean;
   document_upload_recovery?: {
     state: "not_applicable" | "retry_available" | "reconciliation_required";
     eligible: boolean;
