@@ -88,7 +88,7 @@ const AdminProviderAccounts = () => {
               <Link to="/admin/provider-operations">View VAN assignment evidence</Link>
             </Button>
           </div>
-          {token && <OwnedAccountDocuments key={`${selected.user_id}:${selected.provider_account.id}`} token={token} userId={selected.user_id} providerId={selected.provider.id} accountId={Number(selected.provider_account.id)} />}
+          {token && <OwnedAccountDocuments key={`${selected.user_id}:${selected.provider_account.id}`} token={token} userId={selected.user_id} providerCode={selected.provider.code} accountId={Number(selected.provider_account.id)} />}
           <Button type="button" className="w-full" disabled={syncMutation.isPending || !selected.provider?.code} onClick={() => syncMutation.mutate(selected)}><RefreshCcw className={syncMutation.isPending ? "h-4 w-4 animate-spin" : "h-4 w-4"} />{syncMutation.isPending ? "Synchronizing..." : "Synchronize provider account"}</Button>
           <p className="text-xs leading-5 text-slate-500">Nium remains the provider authority. This action requests backend synchronization and does not edit provider state locally.</p>
         </div> : <div className="rounded-3xl border border-dashed border-slate-300 py-16 text-center text-sm text-slate-500">Select a provider account from the loaded submission records.</div>}</CardContent>

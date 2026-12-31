@@ -48,9 +48,19 @@ describe("BF45 scoped document transport F04 F12 F13 F22 F23", () => {
   });
   it("owned admin inventory uses only fixed existing read endpoint and internal account filter", async () => {
     fetcher.mockResolvedValue(response('{"data":[]}', { "Content-Type": "application/json" }));
-    await ownedVirtualAccounts(7,10,6,"synthetic-token");
-    expect(fetcher.mock.calls[0][0]).toBe("https://wallet.test/api/admin/users/7/provider-accounts/10/virtual-accounts?provider_account_id=6");
-    expect(fetcher.mock.calls[0][1].method).toBe("GET"); await expect(ownedVirtualAccounts(-1,10,6,"synthetic-token")).rejects.toThrow();
+    await ownedVirtualAccounts(7,"nium",6,"synthetic-token");
+    expect(fetcher.mock.calls[0][0]).toBe("https://wallet.test/api/admin/users/7/provider-accounts/nium/virtual-accounts?provider_account_id=6");
+    expect(fetcher.mock.calls[0][1].method).toBe("GET"); await expect(ownedVirtualAccounts(-1,"nium",6,"synthetic-token")).rejects.toThrow();
+  });
+  it("rejects numeric or unsafe provider selectors and invalid owner/account IDs before fetch", async () => {
+    for (const code of [8, "8", "", "../nium", "nium/other", "nium?account=other", "nium#other", "nium%2fother", "https://other.invalid", "NIUM"] as unknown as string[]) {
+      await expect(ownedVirtualAccounts(27, code, 83, "synthetic-token")).rejects.toThrow();
+    }
+    for (const [userId, accountId] of [[0, 83], [27, 0], [27.5, 83], [27, Number.MAX_SAFE_INTEGER + 1]]) {
+      await expect(ownedVirtualAccounts(userId, "nium", accountId, "synthetic-token")).rejects.toThrow();
+    }
+    await expect(ownedVirtualAccounts(27, "nium", 83, "")).rejects.toThrow();
+    expect(fetcher).not.toHaveBeenCalled();
   });
 });
 

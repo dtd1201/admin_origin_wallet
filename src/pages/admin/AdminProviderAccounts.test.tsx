@@ -3,13 +3,17 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import AdminProviderAccounts from "@/pages/admin/AdminProviderAccounts";
 import type { AdminKycProviderSubmission } from "@/types/admin";
+import { ownedVirtualAccounts } from "@/lib/paymentDocuments";
 
 const apiMocks = vi.hoisted(() => ({
   getAdminProviderAccountSubmissions: vi.fn(),
   syncAdminProviderAccount: vi.fn(),
 }));
 vi.mock("@/lib/api", () => apiMocks);
-vi.mock("@/lib/paymentDocuments", () => ({ ownedVirtualAccounts: vi.fn().mockResolvedValue({ data: [] }) }));
+vi.mock("@/lib/paymentDocuments", async (importOriginal) => ({
+  ...await importOriginal<typeof import("@/lib/paymentDocuments")>(),
+  ownedVirtualAccounts: vi.fn().mockResolvedValue({ data: [] }),
+}));
 vi.mock("@/contexts/AuthContext", () => ({ useAuth: () => ({ token: "admin-token" }) }));
 
 const submission: AdminKycProviderSubmission = {
@@ -60,6 +64,8 @@ it("renders backend provider, account, KYC, compliance, RFI, and sync states", a
   expect(screen.getByText("not required")).toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", { name: "Inspect" }));
   await screen.findByText("No owned virtual accounts are saved for this account.");
+  expect(ownedVirtualAccounts).toHaveBeenCalledWith(2088, "nium", 41, "admin-token", expect.any(AbortSignal));
+  expect(apiMocks.syncAdminProviderAccount).not.toHaveBeenCalled();
   expect(screen.getByText("Provider status timestamp")).toBeInTheDocument();
   expect(screen.getByText("Transactions last synced")).toBeInTheDocument();
   expect(screen.getByRole("link", { name: "View VAN assignment evidence" })).toHaveAttribute("href", "/admin/provider-operations");

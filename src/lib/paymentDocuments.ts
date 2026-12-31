@@ -58,7 +58,7 @@ async function ownRequest(url: string, token: string, method: "GET" | "POST", si
           providerStatus = Number.isInteger(error.provider_status) && error.provider_status >= 100 && error.provider_status <= 599 ? error.provider_status : null;
         } catch { await response.body?.cancel().catch(() => undefined); }
       } else await response.body?.cancel();
-      throw Object.assign(new Error(method === "POST" ? "The download outcome needs review before another attempt." : "Saved document information is unavailable."), { auditReference, providerStatus });
+      throw Object.assign(new Error(method === "POST" ? "The download outcome needs review before another attempt." : "Saved document information is unavailable."), { httpStatus: response.status, auditReference, providerStatus });
     }
     // Keep abort/timeout active through the bounded body read.
     const bytes = await bounded(response, method === "POST" ? 4194304 : 262144);
@@ -96,14 +96,34 @@ export async function savedTracking(context: DocumentContext, signal?: AbortSign
   if (!["AVAILABLE", "UNAVAILABLE"].includes(data.availability) || !["LATEST_ONLY", "PARTIAL_HISTORY", "VERIFIED_HISTORY"].includes(data.coverage) || !Array.isArray(data.events) || data.events.length > 256) throw new Error("Saved tracking is invalid.");
   return { ...event(data), availability: data.availability, coverage: data.coverage, chronology_verified: data.chronology_verified === true, events: data.events.map(event) };
 }
-export async function ownedVirtualAccounts(userId: number, providerId: number, accountId: number, token: string, signal?: AbortSignal): Promise<{ data: { id: number; currency: string }[] }> {
-  if (![userId, providerId, accountId].every((id) => Number.isSafeInteger(id) && id > 0)) throw new Error("Account information is unavailable.");
-  const url = ownUrl(`/admin/users/${userId}/provider-accounts/${providerId}/virtual-accounts`);
+export type OwnedInventoryFailure = "unauthenticated" | "forbidden" | "not_found" | "unavailable" | "server" | "network";
+export class OwnedInventoryError extends Error {
+  constructor(public readonly kind: OwnedInventoryFailure) {
+    super("Saved owned inventory is unavailable.");
+    this.name = "OwnedInventoryError";
+  }
+}
+export async function ownedVirtualAccounts(userId: number, providerCode: string, accountId: number, token: string, signal?: AbortSignal): Promise<{ data: { id: number; currency: string }[] }> {
+  if (![userId, accountId].every((id) => Number.isSafeInteger(id) && id > 0)
+    || typeof providerCode !== "string" || !/^[a-z][a-z0-9_-]{0,49}$/.test(providerCode) || !token) throw new OwnedInventoryError("unavailable");
+  let url: string;
+  try { url = ownUrl(`/admin/users/${userId}/provider-accounts/${encodeURIComponent(providerCode)}/virtual-accounts`); }
+  catch { throw new OwnedInventoryError("unavailable"); }
   // Only this fixed local inventory filter; no provider sync or caller supplied URL.
-  const { bytes } = await ownRequest(`${url}?provider_account_id=${accountId}`, token, "GET", signal);
-  const data = JSON.parse(new TextDecoder().decode(bytes));
-  if (!Array.isArray(data.data)) throw new Error("Owned inventory is invalid.");
-  return { data: data.data.filter((va: { id: number; user_provider_account_id: number; currency: string }) => Number.isSafeInteger(va.id) && va.id > 0 && va.user_provider_account_id === accountId && /^[A-Z]{3}$/.test(va.currency)).map((va: { id: number; currency: string }) => ({ id: va.id, currency: va.currency })) };
+  let bytes: Uint8Array;
+  try { ({ bytes } = await ownRequest(`${url}?provider_account_id=${accountId}`, token, "GET", signal)); }
+  catch (error) {
+    const status = (error as { httpStatus?: number } | null)?.httpStatus;
+    const kind: OwnedInventoryFailure = status === 401 ? "unauthenticated" : status === 403 ? "forbidden"
+      : status === 404 ? "not_found" : status >= 500 && status <= 599 ? "server"
+      : error instanceof TypeError || (error as { name?: string } | null)?.name === "AbortError" ? "network" : "unavailable";
+    throw new OwnedInventoryError(kind);
+  }
+  try {
+    const data = JSON.parse(new TextDecoder().decode(bytes));
+    if (!Array.isArray(data?.data)) throw new OwnedInventoryError("unavailable");
+    return { data: data.data.filter((va: { id: number; user_provider_account_id: number; currency: string }) => va && Number.isSafeInteger(va.id) && va.id > 0 && va.user_provider_account_id === accountId && /^[A-Z]{3}$/.test(va.currency)).map((va: { id: number; currency: string }) => ({ id: va.id, currency: va.currency })) };
+  } catch { throw new OwnedInventoryError("unavailable"); }
 }
 export async function downloadPaymentDocument(context: DocumentContext, kind: DocumentKind, signal?: AbortSignal): Promise<string | null> {
   if (!["account-ownership-certificate", "proof-of-payment", "transaction-receipt"].includes(kind)) throw new Error("Document type is unavailable.");
