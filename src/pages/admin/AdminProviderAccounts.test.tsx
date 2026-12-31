@@ -9,6 +9,7 @@ const apiMocks = vi.hoisted(() => ({
   syncAdminProviderAccount: vi.fn(),
 }));
 vi.mock("@/lib/api", () => apiMocks);
+vi.mock("@/lib/paymentDocuments", () => ({ ownedVirtualAccounts: vi.fn().mockResolvedValue({ data: [] }) }));
 vi.mock("@/contexts/AuthContext", () => ({ useAuth: () => ({ token: "admin-token" }) }));
 
 const submission: AdminKycProviderSubmission = {
@@ -58,24 +59,27 @@ it("renders backend provider, account, KYC, compliance, RFI, and sync states", a
   expect(screen.getAllByText("clear").length).toBeGreaterThan(0);
   expect(screen.getByText("not required")).toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", { name: "Inspect" }));
+  await screen.findByText("No owned virtual accounts are saved for this account.");
   expect(screen.getByText("Provider status timestamp")).toBeInTheDocument();
   expect(screen.getByText("Transactions last synced")).toBeInTheDocument();
   expect(screen.getByRole("link", { name: "View VAN assignment evidence" })).toHaveAttribute("href", "/admin/provider-operations");
-  expect(screen.getByText(/Live virtual-account inventory is not available from the current API/)).toBeInTheDocument();
+  expect(screen.getByText(/Saved owned inventory is read separately below/)).toBeInTheDocument();
 });
 
 it("synchronizes through the existing authoritative provider endpoint", async () => {
   renderPage();
   fireEvent.click(await screen.findByRole("button", { name: "Inspect" }));
+  await screen.findByText("No owned virtual accounts are saved for this account.");
   fireEvent.click(screen.getByRole("button", { name: "Synchronize provider account" }));
   await waitFor(() => expect(apiMocks.syncAdminProviderAccount).toHaveBeenCalledWith("nium", 2088, "admin-token"));
-  expect(await screen.findByRole("status")).toHaveTextContent("Provider account synchronized successfully.");
+  expect(await screen.findByText("Provider account synchronized successfully.")).toBeVisible();
 });
 
 it("shows synchronization failures", async () => {
   apiMocks.syncAdminProviderAccount.mockRejectedValue(new Error("Provider synchronization unavailable"));
   renderPage();
   fireEvent.click(await screen.findByRole("button", { name: "Inspect" }));
+  await screen.findByText("No owned virtual accounts are saved for this account.");
   fireEvent.click(screen.getByRole("button", { name: "Synchronize provider account" }));
   expect(await screen.findByRole("alert")).toHaveTextContent("Provider synchronization unavailable");
 });
@@ -94,6 +98,7 @@ it("does not disclose provider payloads, secrets, external identifiers, or metad
   } as AdminKycProviderSubmission]));
   renderPage();
   fireEvent.click(await screen.findByRole("button", { name: "Inspect" }));
+  await screen.findByText("No owned virtual accounts are saved for this account.");
   expect(screen.getByText("Account 41")).toBeInTheDocument();
   expect(screen.getByText("2088")).toBeInTheDocument();
   for (const secret of ["sensitive-customer-id", "sensitive-account-id", "sensitive-provider-reference", "raw-provider-token", "internal-provider-secret"]) {

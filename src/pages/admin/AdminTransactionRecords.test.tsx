@@ -46,7 +46,7 @@ it("loads the transaction list", async () => {
   renderPage();
   expect(await screen.findByText("payment")).toBeInTheDocument();
   expect(screen.getByText("125 USD")).toBeInTheDocument();
-  expect(apiMocks.getAdminTransactionRecords).toHaveBeenCalledWith(1, "admin-token");
+  expect(apiMocks.getAdminTransactionRecords).toHaveBeenCalledWith(1, "admin-token", "search=&sort=newest");
 });
 
 it("shows the empty state", async () => {
@@ -60,7 +60,7 @@ it("paginates transaction records", async () => {
   renderPage();
   await screen.findByText("Page 1 of 2");
   fireEvent.click(screen.getByRole("button", { name: "Next" }));
-  await waitFor(() => expect(apiMocks.getAdminTransactionRecords).toHaveBeenLastCalledWith(2, "admin-token"));
+  await waitFor(() => expect(apiMocks.getAdminTransactionRecords).toHaveBeenLastCalledWith(2, "admin-token", "search=&sort=newest"));
 });
 
 it("loads safe transaction detail", async () => {

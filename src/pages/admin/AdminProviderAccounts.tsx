@@ -1,3 +1,4 @@
+import OwnedAccountDocuments from "@/components/shared/OwnedAccountDocuments";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Eye, RefreshCcw, ServerCog } from "lucide-react";
 import { useState } from "react";
@@ -82,11 +83,12 @@ const AdminProviderAccounts = () => {
           {actionMessage ? <div role="status" className="rounded-2xl border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-700">{actionMessage}</div> : null}
           {actionError ? <ErrorPanel message={actionError} /> : null}
           <div className="rounded-2xl border border-blue-200 bg-blue-50 p-4 text-sm leading-6 text-blue-900">
-            Live virtual-account inventory is not available from the current API. Review backend-projected historical assignment records under provider operations.
+            Saved owned inventory is read separately below. Historical assignment evidence remains available under provider operations.
             <Button asChild type="button" variant="link" className="ml-1 h-auto p-0 font-semibold text-blue-900 underline">
               <Link to="/admin/provider-operations">View VAN assignment evidence</Link>
             </Button>
           </div>
+          {token && <OwnedAccountDocuments key={`${selected.user_id}:${selected.provider_account.id}`} token={token} userId={selected.user_id} providerId={selected.provider.id} accountId={Number(selected.provider_account.id)} />}
           <Button type="button" className="w-full" disabled={syncMutation.isPending || !selected.provider?.code} onClick={() => syncMutation.mutate(selected)}><RefreshCcw className={syncMutation.isPending ? "h-4 w-4 animate-spin" : "h-4 w-4"} />{syncMutation.isPending ? "Synchronizing..." : "Synchronize provider account"}</Button>
           <p className="text-xs leading-5 text-slate-500">Nium remains the provider authority. This action requests backend synchronization and does not edit provider state locally.</p>
         </div> : <div className="rounded-3xl border border-dashed border-slate-300 py-16 text-center text-sm text-slate-500">Select a provider account from the loaded submission records.</div>}</CardContent>

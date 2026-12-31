@@ -1,13 +1,16 @@
+import PaymentDocumentsPanel from "@/components/shared/PaymentDocumentsPanel";
+import type { DocumentContext } from "@/lib/paymentDocuments";
 import PaymentDetails, { DetailRows, DetailSection } from "@/components/shared/PaymentDetails";
 import { activityFallback, detailDate, detailMoney, detailText, legacyMoney, parsePaymentDetails } from "@/lib/paymentDetails";
 import type { AdminTransaction } from "@/types/admin";
 import PaymentFinancialDetails from "./PaymentFinancialDetails";
 
-export default function TransactionRecordDetails({ record: row }: { record: AdminTransaction }) {
+export default function TransactionRecordDetails({ record: row, documentContext }: { record: AdminTransaction; documentContext?: DocumentContext }) {
   const projected = parsePaymentDetails(row.payment_details);
   const hasPayment = row.record_kind === "dynamic" || (projected?.transaction_id === String(row.id) && projected.record_kind === "legacy_payment");
   return <div className="min-w-0 space-y-7">
     <PaymentDetails details={row.payment_details} fallback={activityFallback(row)} />
+    {documentContext && <PaymentDocumentsPanel context={documentContext} />}
     {row.payment && <PaymentFinancialDetails payment={row.payment} providerReference={row.provider_reference} context={row.payment_details_admin} />}
     <DetailSection title="Transaction record"><DetailRows rows={[
       ["Record ID", detailText(row.id)], ["External transaction", detailText(row.external_transaction_id)],

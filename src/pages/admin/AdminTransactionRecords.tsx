@@ -91,7 +91,7 @@ const AdminTransactionRecords = () => {
             <DialogDescription>Payment information, accounting and authorized operational information.</DialogDescription></DialogHeader>
           {detailQuery.isLoading && <Loading text="Loading transaction detail..." />}
           {detailQuery.isError && <ErrorPanel message={detailQuery.error instanceof Error ? detailQuery.error.message : "Unable to load transaction detail."} />}
-          {!detailQuery.isLoading && !detailQuery.isError && detailQuery.data && <TransactionRecordDetails record={detailQuery.data} />}
+          {!detailQuery.isLoading && !detailQuery.isError && detailQuery.data && <TransactionRecordDetails record={detailQuery.data} documentContext={token ? { token, admin: true, basePath: `/admin/transaction-activity/${encodeURIComponent(String(detailQuery.data.id))}` } : undefined} />}
         </DialogContent>
       </Dialog>
     </div>
