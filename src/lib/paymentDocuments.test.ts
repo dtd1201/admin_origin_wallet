@@ -15,11 +15,13 @@ afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 describe("BF45 scoped document transport F04 F12 F13 F22 F23", () => {
   it("sends only explicit POST to own API with no redirects/cache, safe filename and revoked ObjectURL", async () => {
     fetcher.mockResolvedValue(response(pdf, { "Content-Type": "application/pdf", "Content-Disposition": "attachment; filename=../../private-SRN.pdf" }));
-    await downloadPaymentDocument(context, "proof-of-payment");
+    const received = await downloadPaymentDocument(context, "proof-of-payment");
+    received.save(); received.save();
+    expect(revoke).not.toHaveBeenCalled(); received.dispose();
     expect(fetcher).toHaveBeenCalledTimes(1);
     expect(fetcher).toHaveBeenCalledWith("https://wallet.test/api/user/users/7/transaction-activity/48/documents/proof-of-payment", expect.objectContaining({ method: "POST", redirect: "error", cache: "no-store", credentials: "omit",
       headers: expect.objectContaining({ Authorization: "Bearer synthetic-token", "Idempotency-Key": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa" }) }));
-    expect(create).toHaveBeenCalledTimes(1); expect(revoke).toHaveBeenCalledWith("blob:synthetic-document");
+    expect(create).toHaveBeenCalledTimes(2); expect(revoke).toHaveBeenCalledWith("blob:synthetic-document");
     expect(document.querySelector("a[download]")).toBeNull();
   });
   it("rejects cross-origin, absolute, traversal, external scope and unknown kind before fetch", async () => {
@@ -75,4 +77,32 @@ it("returns only validated audit/status from an own API error, discarding upstre
   try { await downloadPaymentDocument(context,"proof-of-payment");throw new Error("must fail"); }
   catch(error){expect((error as Error).message).not.toContain("private");expect(error).toHaveProperty("auditReference","aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa");expect(error).toHaveProperty("providerStatus",403);}
   expect(create).not.toHaveBeenCalled();expect(fetcher).toHaveBeenCalledTimes(1);
+});
+
+it("BF45.56 browser save failure preserves a received document without reacquisition", async () => {
+  fetcher.mockResolvedValue(response());
+  const received = await downloadPaymentDocument(context, "proof-of-payment");
+  vi.mocked(HTMLAnchorElement.prototype.click).mockImplementationOnce(() => { throw new Error("browser-private"); });
+  expect(() => received.save()).toThrow("Browser download could not start");
+  received.save(); expect(fetcher).toHaveBeenCalledTimes(1);
+  received.dispose(); expect(() => received.save()).toThrow("no longer held");
+});
+it("BF45.56 revokes after browser consumption delay and rejects wrong signature despite PDF MIME", async () => {
+  vi.useFakeTimers();
+  try {
+    fetcher.mockResolvedValueOnce(response()); const received = await downloadPaymentDocument(context, "proof-of-payment");
+    received.save(); expect(revoke).not.toHaveBeenCalled(); vi.advanceTimersByTime(30000); expect(revoke).toHaveBeenCalledTimes(1); received.dispose();
+    fetcher.mockResolvedValueOnce(response("<html>not a PDF</html>"));
+    await expect(downloadPaymentDocument(context, "proof-of-payment")).rejects.toHaveProperty("failureCategory", "invalid_document_response");
+  } finally { vi.useRealTimers(); }
+});
+it.each(["document_unavailable", "provider_rejected", "provider_access_denied", "provider_authentication_denied", "transport_failure"])("BF45.56 allows only safe failure category %s", async (failure_category) => {
+  fetcher.mockResolvedValueOnce(new Response(JSON.stringify({failure_category,message:"secret upstream",reason:"secret raw"}),{status:422}));
+  await expect(downloadPaymentDocument(context, "proof-of-payment")).rejects.toHaveProperty("failureCategory", failure_category);
+  expect(fetcher).toHaveBeenCalledTimes(1);
+});
+it("BF45.56 network errors remain uncertain and never retry", async () => {
+  fetcher.mockRejectedValue(new Error("private network details"));
+  await expect(downloadPaymentDocument(context, "proof-of-payment")).rejects.toHaveProperty("failureCategory", "transport_failure");
+  expect(fetcher).toHaveBeenCalledTimes(1);
 });

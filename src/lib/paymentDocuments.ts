@@ -4,9 +4,14 @@ export type DocumentKind = "account-ownership-certificate" | "proof-of-payment" 
 export type DocumentCapability = { kind: DocumentKind; availability: "AVAILABLE" | "UNAVAILABLE" | "UNKNOWN"; reason: string;
   customer_scoped?: boolean; attempt?: { audit_reference: string; state: string; reason: string | null; provider_status: number | null } };
 export type TrackingEvent = { status: string; substatus: string | null; event_at: string | null; capture_at: string | null;
+  processed_at: string | null; event_time_source: string | null; capture_time_source: string | null;
+  processed_time_source: string | null; sources: string[];
   estimated_delivery: string | null; gpi: { reason_code: string; timestamp: string | null } | null };
 export type PaymentTracking = Omit<TrackingEvent, "estimated_delivery" | "gpi"> & { availability: string;
   coverage: "LATEST_ONLY" | "PARTIAL_HISTORY" | "VERIFIED_HISTORY"; chronology_verified: boolean; events: TrackingEvent[];
+  history_complete: boolean; sources_truncated: boolean;
+  ordering: "PROVIDER_EVENT_TIME" | "PROVIDER_EVENT_TIME_THEN_CAPTURE_TIME" | "CAPTURE_TIME" | "UNORDERED";
+  current_observation_basis: "provider_event_time" | "system_capture_time" | null;
   estimated_delivery: string | null; gpi: TrackingEvent["gpi"] };
 export type DocumentContext = { basePath: string; token: string; admin?: boolean };
 
@@ -25,17 +30,17 @@ function endpoint(context: DocumentContext, suffix: string) {
 }
 async function bounded(response: Response, max: number): Promise<Uint8Array> {
   const length = response.headers.get("Content-Length");
-  if (length !== null && (!/^[0-9]+$/.test(length) || Number(length) > max)) { await response.body?.cancel(); throw new Error("Document response is invalid."); }
-  if (!response.body) throw new Error("Document response is incomplete.");
+  if (length !== null && (!/^[0-9]+$/.test(length) || Number(length) > max)) { await response.body?.cancel(); throw Object.assign(new Error("Document response is invalid."), { failureCategory: "invalid_document_response" }); }
+  if (!response.body) throw Object.assign(new Error("Document response is incomplete."), { failureCategory: "invalid_document_response" });
   const reader = response.body.getReader(); const chunks: Uint8Array[] = []; let size = 0;
   try {
     for (;;) {
       const { value, done } = await reader.read(); if (done) break;
       size += value.byteLength;
-      if (size > max) throw new Error("Document response exceeds the download limit.");
+      if (size > max) throw Object.assign(new Error("Document response exceeds the download limit."), { failureCategory: "invalid_document_response" });
       chunks.push(value);
     }
-    if (!size || (length !== null && !response.headers.has("Content-Encoding") && Number(length) !== size)) throw new Error("Document response is incomplete.");
+    if (!size || (length !== null && !response.headers.has("Content-Encoding") && Number(length) !== size)) throw Object.assign(new Error("Document response is incomplete."), { failureCategory: "invalid_document_response" });
     const bytes = new Uint8Array(size); let offset = 0;
     chunks.forEach((chunk) => { bytes.set(chunk, offset); offset += chunk.length; });
     return bytes;
@@ -51,18 +56,24 @@ async function ownRequest(url: string, token: string, method: "GET" | "POST", si
       headers: { Authorization: `Bearer ${token}`, Accept: method === "GET" ? "application/json" : "application/pdf, image/png, image/jpeg",
         ...(method === "POST" ? { "Idempotency-Key": crypto.randomUUID() } : {}) } });
     if (!response.ok || response.redirected) {
-      let auditReference: string | null = null; let providerStatus: number | null = null;
+      let auditReference: string | null = null; let providerStatus: number | null = null; let failureCategory = "review_required";
       if (method === "POST") {
         try { const error = JSON.parse(new TextDecoder().decode(await bounded(response, 8192)));
           auditReference = safeReference(error.audit_reference);
+          if (documentFailureCategories.includes(error.failure_category)) failureCategory = error.failure_category;
           providerStatus = Number.isInteger(error.provider_status) && error.provider_status >= 100 && error.provider_status <= 599 ? error.provider_status : null;
         } catch { await response.body?.cancel().catch(() => undefined); }
       } else await response.body?.cancel();
-      throw Object.assign(new Error(method === "POST" ? "The download outcome needs review before another attempt." : "Saved document information is unavailable."), { httpStatus: response.status, auditReference, providerStatus });
+      throw Object.assign(new Error(method === "POST" ? "The download outcome needs review before another attempt." : "Saved document information is unavailable."), { httpStatus: response.status, auditReference, providerStatus, failureCategory });
     }
     // Keep abort/timeout active through the bounded body read.
     const bytes = await bounded(response, method === "POST" ? 4194304 : 262144);
     return { response, bytes };
+  } catch (error) {
+    if (method === "POST" && !(error as { failureCategory?: string })?.failureCategory) {
+      throw Object.assign(new Error("The connection failed; the acquisition outcome needs review."), { failureCategory: "transport_failure" });
+    }
+    throw error;
   } finally { clearTimeout(timer); signal?.removeEventListener("abort", abort); }
 }
 export async function documentMetadata(context: DocumentContext, signal?: AbortSignal): Promise<{ documents: DocumentCapability[] }> {
@@ -81,20 +92,45 @@ export async function documentMetadata(context: DocumentContext, signal?: AbortS
   }) };
 }
 const safeReference = (value: unknown): string | null => typeof value === "string" && /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(value) ? value : null;
-const knownTime = (value: unknown): string | null => typeof value === "string" && /(?:Z|[+-][0-9]{2}:[0-9]{2})$/.test(value) && Number.isFinite(Date.parse(value)) ? value : null;
+const knownTime = (value: unknown): string | null => {
+  if (typeof value !== "string"
+    || !/^\d{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d{1,6})?(?:Z|[+-](?:0\d|1[0-3]):[0-5]\d|[+-]14:00)$/.test(value)
+    || !Number.isFinite(Date.parse(value))) return null;
+  // Date.parse normalizes some invalid calendar dates; do not accept that repair.
+  const calendar = new Date(`${value.slice(0, 10)}T00:00:00Z`);
+  return Number.isFinite(calendar.getTime()) && calendar.toISOString().slice(0, 10) === value.slice(0, 10) ? value : null;
+};
+const providerTimeSources = ["provider.lastUpdatedAt", "provider.dateTime"];
+const captureTimeSources = ["webhook_events.received_at", "api_request_logs.request_finished_at"];
+const observationSources = ["transfer_webhook_snapshot", "retained_webhook", "saved_remittance_audit", "saved_transfer_observation"];
 function event(value: TrackingEvent): TrackingEvent {
   if (!value || typeof value !== "object") throw new Error("Saved tracking is invalid.");
-  const statuses = ["ACCEPTED", "INITIATED", "PROCESSING", "PENDING", "PAID", "FAILED", "REJECTED", "RETURNED", "CANCELLED", "COMPLETED", "IN_PROGRESS", "AWAITING_FUNDS"];
+  const statuses = ["ACCEPTED", "INITIATED", "PROCESSING", "PENDING", "PAID", "FAILED", "REJECTED", "RETURNED", "CANCELLED", "COMPLETED", "IN_PROGRESS", "AWAITING_FUNDS",
+    "COMPLIANCE_COMPLETED", "EXPIRED", "PG_PROCESSING", "RETURN", "RFI_REQUESTED", "RFI_RESPONDED", "SCHEDULED", "SENT_TO_BANK"];
+  const eventAt = providerTimeSources.includes(value.event_time_source) ? knownTime(value.event_at) : null;
+  const captureAt = captureTimeSources.includes(value.capture_time_source) ? knownTime(value.capture_at) : null;
+  const processedAt = value.processed_time_source === "webhook_events.processed_at" ? knownTime(value.processed_at) : null;
   return { status: statuses.includes(value.status) ? value.status : "UNKNOWN",
-    substatus: ["PROCESSED_BY_CLEARING", "DEEMED_PAID", "SENT_TO_BENEFICIARY_BANK", "SENT_TO_BENEFICIARY_BANK_ACCOUNT"].includes(value.substatus) ? value.substatus : null,
-    event_at: knownTime(value.event_at), capture_at: knownTime(value.capture_at), estimated_delivery: knownTime(value.estimated_delivery),
+    substatus: ["PROCESSED_BY_CLEARING", "DEEMED_PAID", "SENT_TO_BENEFICIARY_BANK", "SENT_TO_BENEFICIARY_BANK_ACCOUNT", "SENT_TO_BENEFICIARY", "TIMED_OUT"].includes(value.substatus) ? value.substatus : null,
+    event_at: eventAt, event_time_source: eventAt ? value.event_time_source : null,
+    capture_at: captureAt, capture_time_source: captureAt ? value.capture_time_source : null,
+    processed_at: processedAt, processed_time_source: processedAt ? "webhook_events.processed_at" : null,
+    sources: Array.isArray(value.sources) ? [...new Set(value.sources.filter((source) => observationSources.includes(source)))] : [],
+    estimated_delivery: knownTime(value.estimated_delivery),
     gpi: value.gpi && /^G00[0-6]$/.test(value.gpi.reason_code) ? { reason_code: value.gpi.reason_code, timestamp: knownTime(value.gpi.timestamp) } : null };
 }
 export async function savedTracking(context: DocumentContext, signal?: AbortSignal): Promise<PaymentTracking> {
   const { bytes } = await ownRequest(endpoint(context, "tracking"), context.token, "GET", signal);
   const data = JSON.parse(new TextDecoder().decode(bytes));
   if (!["AVAILABLE", "UNAVAILABLE"].includes(data.availability) || !["LATEST_ONLY", "PARTIAL_HISTORY", "VERIFIED_HISTORY"].includes(data.coverage) || !Array.isArray(data.events) || data.events.length > 256) throw new Error("Saved tracking is invalid.");
-  return { ...event(data), availability: data.availability, coverage: data.coverage, chronology_verified: data.chronology_verified === true, events: data.events.map(event) };
+  const events = data.events.map(event);
+  const chronologyVerified = data.chronology_verified === true && events.length > 0 && events.every((item) => item.event_at !== null);
+  const historyComplete = data.history_complete === true && data.coverage === "VERIFIED_HISTORY" && chronologyVerified && data.sources_truncated !== true;
+  return { ...event(data), availability: data.availability,
+    coverage: data.coverage === "VERIFIED_HISTORY" && !historyComplete ? "PARTIAL_HISTORY" : data.coverage,
+    chronology_verified: chronologyVerified, events, history_complete: historyComplete, sources_truncated: data.sources_truncated === true,
+    ordering: ["PROVIDER_EVENT_TIME", "PROVIDER_EVENT_TIME_THEN_CAPTURE_TIME", "CAPTURE_TIME", "UNORDERED"].includes(data.ordering) ? data.ordering : "UNORDERED",
+    current_observation_basis: ["provider_event_time", "system_capture_time"].includes(data.current_observation_basis) ? data.current_observation_basis : null };
 }
 export type OwnedInventoryFailure = "unauthenticated" | "forbidden" | "not_found" | "unavailable" | "server" | "network";
 export class OwnedInventoryError extends Error {
@@ -125,15 +161,40 @@ export async function ownedVirtualAccounts(userId: number, providerCode: string,
     return { data: data.data.filter((va: { id: number; user_provider_account_id: number; currency: string }) => va && Number.isSafeInteger(va.id) && va.id > 0 && va.user_provider_account_id === accountId && /^[A-Z]{3}$/.test(va.currency)).map((va: { id: number; currency: string }) => ({ id: va.id, currency: va.currency })) };
   } catch { throw new OwnedInventoryError("unavailable"); }
 }
-export async function downloadPaymentDocument(context: DocumentContext, kind: DocumentKind, signal?: AbortSignal): Promise<string | null> {
+export const documentFailureCategories = ["provider_authentication_denied", "provider_access_denied", "document_unavailable",
+  "transport_failure", "provider_rejected", "invalid_document_response", "review_required"];
+export type PreparedPaymentDocument = { auditReference: string | null; save: () => void; dispose: () => void };
+export async function downloadPaymentDocument(context: DocumentContext, kind: DocumentKind, signal?: AbortSignal): Promise<PreparedPaymentDocument> {
   if (!["account-ownership-certificate", "proof-of-payment", "transaction-receipt"].includes(kind)) throw new Error("Document type is unavailable.");
   const { response, bytes } = await ownRequest(endpoint(context, `documents/${kind}`), context.token, "POST", signal);
-  const mime = response.headers.get("Content-Type")?.split(";")[0].toLowerCase();
+  const mime = response.headers.get("Content-Type")?.split(";")[0].trim().toLowerCase();
   const extension = mime === "application/pdf" ? "pdf" : mime === "image/png" ? "png" : mime === "image/jpeg" ? "jpg" : null;
-  if (!extension || (kind !== "transaction-receipt" && extension !== "pdf")) throw new Error("Document response is invalid.");
-  const blob = new Blob([bytes as BlobPart], { type: mime }); const objectUrl = URL.createObjectURL(blob);
-  const anchor = document.createElement("a");
-  try { anchor.href = objectUrl; anchor.download = `${kind}.${extension}`; document.body.appendChild(anchor); anchor.click(); }
-  finally { anchor.remove(); URL.revokeObjectURL(objectUrl); }
-  return safeReference(response.headers.get("X-Document-Audit-Reference"));
+  const head = new TextDecoder("latin1").decode(bytes.slice(0, 9));
+  const tail = new TextDecoder("latin1").decode(bytes.slice(-64));
+  const signature = mime === "application/pdf" ? /^%PDF-[12]\.[0-9][\r\n]/.test(head) && /%%EOF[\r\n \t]*$/.test(tail)
+    : mime === "image/png" ? [137,80,78,71,13,10,26,10].every((b, i) => bytes[i] === b)
+    : mime === "image/jpeg" && bytes[0] === 255 && bytes[1] === 216 && bytes[2] === 255 && bytes[bytes.length - 2] === 255 && bytes[bytes.length - 1] === 217;
+  if (!extension || !signature || (kind !== "transaction-receipt" && extension !== "pdf")) throw Object.assign(new Error("Document response is invalid."), { failureCategory: "invalid_document_response" });
+  // Keep only this validated response in component-owned memory. No browser storage,
+  // backend byte cache, or second provider acquisition is needed to save it again.
+  let blob: Blob | null = new Blob([bytes as BlobPart], { type: mime });
+  const pending = new Map<string, ReturnType<typeof setTimeout>>();
+  const release = (url: string) => { URL.revokeObjectURL(url); pending.delete(url); };
+  return {
+    auditReference: safeReference(response.headers.get("X-Document-Audit-Reference")),
+    save: () => {
+      if (!blob) throw new Error("Document is no longer held in this session.");
+      const url = URL.createObjectURL(blob); const anchor = document.createElement("a");
+      try {
+        anchor.href = url; anchor.download = `${kind}.${extension}`; anchor.rel = "noopener";
+        document.body.appendChild(anchor); anchor.click();
+        // Allow the browser to consume the blob before revocation. A click does not
+        // acknowledge that a file was saved; a manual local save remains available.
+        pending.set(url, setTimeout(() => release(url), 30000));
+      } catch {
+        release(url); throw new Error("Browser download could not start. Save the received document again.");
+      } finally { anchor.remove(); }
+    },
+    dispose: () => { blob = null; for (const [url, timer] of pending) { clearTimeout(timer); release(url); } },
+  };
 }
